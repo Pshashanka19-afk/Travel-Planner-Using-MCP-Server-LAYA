@@ -21,6 +21,16 @@ services:
         sync: false
       - key: AMADEUS_BASE_URL
         value: https://test.api.amadeus.com
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-flash-lite-latest
+      - key: SERPAPI_KEY
+        sync: false
+      - key: DUFFEL_API_KEY
+        sync: false
+      - key: RAILRADAR_API_KEY
+        sync: false
       - key: GOOGLE_PLACES_API_KEY
         sync: false
       - key: OPENAI_API_KEY

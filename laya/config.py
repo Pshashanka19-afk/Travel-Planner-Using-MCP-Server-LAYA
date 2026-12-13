@@ -81,6 +81,7 @@ def load_environment(env_file: str | Path | None = None) -> Path | None:
                 project_root / ".env",
                 project_root.parent / ".env",
                 Path.cwd() / ".env",
+                Path("/etc/secrets/.env"),
             ]
         )
 
