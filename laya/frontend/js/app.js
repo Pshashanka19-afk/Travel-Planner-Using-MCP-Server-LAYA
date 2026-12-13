@@ -699,13 +699,22 @@
         stopVoiceSession();
         return;
       }
+      if (event.error === "network") {
+        setVoiceStatus("Speech recognition service unavailable in this browser (requires Chrome/Edge with internet). Type a command below.");
+        const fb = $("voice-fallback-form");
+        if (fb) fb.hidden = false;
+        const dr = $("voice-console-drawer");
+        if (dr) dr.hidden = false;
+        stopVoiceSession({ disableWake: true });
+        return;
+      }
       setVoiceStatus(`Voice recognition notice (${event.error}). Retrying cleanly...`);
     };
     recognition.onend = () => {
       state.recognition = null;
       $("main-voice-btn")?.classList.remove("is-listening");
       const label = $("main-voice-btn")?.querySelector(".main-voice-label");
-      if (label) label.textContent = state.voiceSessionActive ? "Listening Ready" : "Voice Assistant";
+      if (label) label.textContent = state.voiceSessionActive ? "Listening Ready" : "Speak with Laya";
       if (state.voiceSessionActive && !state.voiceProcessing && !state.voiceIsSpeaking) {
         window.setTimeout(() => startVoiceInput("assistant"), 380);
       }
@@ -713,11 +722,20 @@
     try { recognition.start(); }
     catch (_error) {
       state.recognition = null;
-      setVoiceStatus("Could not start microphone recognition. Check browser permission and try again.");
+      if (state.voiceSessionActive) {
+        window.setTimeout(() => {
+          if (state.voiceSessionActive && !state.recognition && !state.voiceIsSpeaking) {
+            try { startVoiceInput("assistant"); } catch (_err) {}
+          }
+        }, 420);
+      } else {
+        setVoiceStatus("Could not start microphone recognition. Check browser permission and try again.");
+      }
     }
   }
 
-  const WAKE_PHRASE_RE = /\b(?:he+y+|hi+|ok(?:ay)?|hello+|yo+|ह+े+|हा+य+)\s*[,:.\s-]*(?:l+a+y+a+|leia|liya|liah|laia|layer|लया|ಲಯಾ|லயா|లయా)\b/i;
+  const WAKE_PHRASE_RE = /\b(?:he+y+|hi+|ok(?:ay)?|hello+|yo+|ह+े+|हा+य+)\s*[,:.\s-]*(?:l+a+y+a+|leia|liya|liah|laia|laiya|lahia|layaah|layer|lawyer|liar|leah|लया|ಲಯಾ|லயா|లయా)\b/i;
+  let wakeDebounceTimer = null;
 
   function parseWakePhrase(transcript) {
     const raw = String(transcript || "").trim();
@@ -755,10 +773,34 @@
   }
 
   function stopWakeWordListener() {
+    window.clearTimeout(wakeDebounceTimer);
+    wakeDebounceTimer = null;
     state.wakeStandbyActive = false;
     if (state.wakeRecognition) {
-      try { state.wakeRecognition.onend = null; state.wakeRecognition.stop(); } catch (_e) {}
+      try {
+        state.wakeRecognition.onend = null;
+        state.wakeRecognition.abort();
+      } catch (_e) {}
       state.wakeRecognition = null;
+    }
+  }
+
+  function triggerWakeTransition(commandText) {
+    stopWakeWordListener();
+    playWakeChime();
+    state.wakePausedByUser = false;
+    state.voiceEnabled = !state.voiceMuted;
+    const feedback = $("voice-feedback-inline");
+    if (feedback) feedback.hidden = false;
+    if (commandText) {
+      setVoiceStatus("Executing command...");
+      setVoiceUiState("thinking");
+      window.setTimeout(() => routeVoiceCommand(commandText), 180);
+    } else {
+      setVoiceStatus("Yes, I'm listening...");
+      setVoiceUiState("listening");
+      // Wait cleanly for Chrome's previous SpeechRecognition instance to release the mic
+      window.setTimeout(() => startVoiceSession({ fromWakeWord: true }), 340);
     }
   }
 
@@ -783,33 +825,33 @@
     wr.lang = convLang;
     wr.continuous = true;
     wr.interimResults = true;
-    wr.maxAlternatives = 2;
+    wr.maxAlternatives = 3;
 
     wr.onresult = (event) => {
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const res = event.results[i];
-        const transcript = res?.[0]?.transcript || "";
-        const wakeHit = parseWakePhrase(transcript);
-        if (!wakeHit) continue;
-        // Wait for final utterance if the user is still speaking a full command right after "Hey Laya"
-        if (!res.isFinal && wakeHit.command.length < 4) continue;
-        stopWakeWordListener();
-        playWakeChime();
-        state.wakePausedByUser = false;
-        if (wakeHit.command) {
-          state.voiceEnabled = !state.voiceMuted;
-          const feedback = $("voice-feedback-inline");
-          if (feedback) feedback.hidden = false;
-          routeVoiceCommand(wakeHit.command);
-        } else {
-          startVoiceSession({ fromWakeWord: true });
+        let wakeHit = null;
+        for (let a = 0; a < res.length; a += 1) {
+          wakeHit = parseWakePhrase(res[a]?.transcript || "");
+          if (wakeHit) break;
         }
+        if (!wakeHit) continue;
+        window.clearTimeout(wakeDebounceTimer);
+        if (res.isFinal) {
+          triggerWakeTransition(wakeHit.command);
+          return;
+        }
+        // Interim hit: if bare "Hey Laya", wait 650ms for any trailing command before waking active mic
+        wakeDebounceTimer = window.setTimeout(() => {
+          triggerWakeTransition(wakeHit.command);
+        }, wakeHit.command ? 900 : 650);
         return;
       }
     };
 
     wr.onerror = (event) => {
-      if (event.error === "not-allowed" || event.error === "service-not-allowed" || event.error === "audio-capture") {
+      if (event.error === "aborted" || event.error === "no-speech") return;
+      if (event.error === "not-allowed" || event.error === "service-not-allowed" || event.error === "audio-capture" || event.error === "network") {
         stopWakeWordListener();
       }
     };
@@ -3846,7 +3888,7 @@
     });
 
     $("main-voice-btn")?.addEventListener("click", () => {
-      if (state.voiceSessionActive) stopVoiceSession({ disableWake: true });
+      if (state.voiceSessionActive) stopVoiceSession({ disableWake: false });
       else startVoiceSession();
     });
     $("voice-stop-listen-btn")?.addEventListener("click", stopVoiceSession);
