@@ -19,6 +19,7 @@ from laya.services.places import (
     search_visiting_places_service,
 )
 from laya.services.providers.open_travel import suggest_destinations
+from laya.services.laya_recommendations import get_laya_recommendations_service
 from laya.services.recommendations import recommend_hotels_for_user
 from laya.services.weather import get_weather_forecast_service
 from laya.api.schemas import FareSearchRequest, PhotoAnalyzeRequest, PlacesAskRequest, TravelFeasibilityRequest
@@ -422,6 +423,27 @@ async def currency_rates_endpoint(
     """Return real-time exchange rates across 12 supported currencies."""
     rates = await get_live_exchange_rates(base)
     return {"status": "ok", **rates}
+
+
+@router.get("/recommendations/laya", summary="Get Laya next-3-days India and local recommendations")
+async def laya_recommendations_endpoint(
+    city: str = Query(default="Chennai", min_length=1, max_length=200),
+    days: int = Query(default=3, ge=1, le=7),
+    lat: float | None = Query(default=None, ge=-90, le=90),
+    lon: float | None = Query(default=None, ge=-180, le=180),
+    user_name: str | None = Query(default=None, max_length=150),
+    gender: str = Query(default="neutral", max_length=32),
+) -> dict[str, object]:
+    """Return Laya's next-3-days India top 3 picks (weather & events) plus local places around user city."""
+    rec = await get_laya_recommendations_service(
+        user_city=city,
+        user_name=user_name,
+        gender=gender,
+        lat=lat,
+        lon=lon,
+        days=days,
+    )
+    return {"status": "ok", **rec}
 
 
 @router.get("/recommendations/{user_id}", summary="Get personalized hotel recommendations")

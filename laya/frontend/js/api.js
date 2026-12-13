@@ -69,6 +69,8 @@ window.LayaAPI = (function () {
     logout: () => request("/api/auth/logout", { method: "POST" }),
 
     // Discovery helpers
+    getLayaRecommendations: (params) =>
+      request(`/api/recommendations/laya?${qs(params)}`),
     suggestPlaces: (q, limit = 6) =>
       request(`/api/places/suggest?${qs({ q, limit })}`),
     discoverPlaces: (params) =>

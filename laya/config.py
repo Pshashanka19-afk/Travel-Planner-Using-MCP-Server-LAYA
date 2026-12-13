@@ -16,6 +16,8 @@ DEFAULT_LOCAL_AI_URL = "http://127.0.0.1:11434"
 DEFAULT_LOCAL_AI_MODEL = "qwen3:4b"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 
 _URI_CREDENTIALS_PATTERN = re.compile(r"(mongodb(?:\+srv)?://)([^:@/\s]+):([^@/\s]+)@")
 _URL_CREDENTIALS_PATTERN = re.compile(r"(https?://)([^:@/\s]+):([^@/\s]+)@")
@@ -190,12 +192,27 @@ class ProviderConfig:
     amadeus_client_secret: str = ""
     amadeus_base_url: str = DEFAULT_AMADEUS_BASE_URL
     hotel_api_url: str = ""
+    railradar_api_key: str = ""
     railcore_api_key: str = ""
     railcore_hmac_secret: str = ""
+    duffel_api_key: str = ""
+    serpapi_key: str = ""
 
     @property
     def has_google_places(self) -> bool:
         return bool(self.google_places_api_key.strip())
+
+    @property
+    def has_serpapi(self) -> bool:
+        return bool(self.serpapi_key.strip())
+
+    @property
+    def has_duffel(self) -> bool:
+        return bool(self.duffel_api_key.strip())
+
+    @property
+    def has_railradar(self) -> bool:
+        return bool(self.railradar_api_key.strip())
 
     @property
     def has_amadeus(self) -> bool:
@@ -203,11 +220,11 @@ class ProviderConfig:
 
     @property
     def has_flight_fares(self) -> bool:
-        return self.has_amadeus
+        return self.has_serpapi or self.has_duffel or self.has_amadeus
 
     @property
     def has_train_fares(self) -> bool:
-        return bool(self.railcore_api_key.strip())
+        return self.has_railradar or bool(self.railcore_api_key.strip())
 
     def __repr__(self) -> str:
         return (
@@ -234,8 +251,16 @@ def get_provider_config(
         amadeus_base_url=os.getenv("AMADEUS_BASE_URL", DEFAULT_AMADEUS_BASE_URL).strip()
         or DEFAULT_AMADEUS_BASE_URL,
         hotel_api_url=os.getenv("LAYA_HOTEL_API_URL", "").strip(),
+        railradar_api_key=os.getenv("RAILRADAR_API_KEY", "").strip(),
         railcore_api_key=os.getenv("RAILCORE_API_KEY", "").strip(),
         railcore_hmac_secret=os.getenv("RAILCORE_HMAC_SECRET", "").strip(),
+        duffel_api_key=(
+            os.getenv("DUFFEL_API_KEY")
+            or os.getenv("DUFFLE")
+            or os.getenv("DUFFEL_ACCESS_TOKEN")
+            or ""
+        ).strip(),
+        serpapi_key=(os.getenv("SERPAPI_KEY") or os.getenv("SERP_API_KEY") or "").strip(),
     )
 
 
@@ -280,19 +305,28 @@ class LocalAIConfig:
 
 @dataclass(frozen=True)
 class OpenAIConfig:
-    """Optional cloud OpenAI configuration (kept strictly server-side)."""
+    """Optional cloud OpenAI-compatible AI configuration (OpenAI or Google Gemini)."""
 
     api_key: str = ""
     model: str = DEFAULT_OPENAI_MODEL
     base_url: str = DEFAULT_OPENAI_BASE_URL
+    provider: str = "openai"
 
     @property
     def enabled(self) -> bool:
         return bool(self.api_key.strip())
 
+    @property
+    def is_gemini(self) -> bool:
+        return (
+            self.provider == "gemini"
+            or "generativelanguage.googleapis.com" in (self.base_url or "").lower()
+            or self.api_key.strip().startswith(("AQ.", "AIza"))
+        )
+
     def __repr__(self) -> str:
         return (
-            f"OpenAIConfig(enabled={self.enabled}, model={self.model!r}, "
+            f"OpenAIConfig(enabled={self.enabled}, provider={self.provider!r}, model={self.model!r}, "
             f"api_key={redact_secret(self.api_key)!r}, base_url={self.base_url!r})"
         )
 
@@ -302,15 +336,39 @@ def get_openai_config(
     *,
     reload_env: bool = True,
 ) -> OpenAIConfig:
-    """Load optional server-side OpenAI API credentials from environment variables."""
+    """Load optional server-side OpenAI or Gemini API credentials from environment variables."""
     if reload_env:
         load_environment(env_file=env_file)
 
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+
+    if openai_key:
+        is_gem = openai_key.startswith(("AQ.", "AIza"))
+        default_base = DEFAULT_GEMINI_BASE_URL if is_gem else DEFAULT_OPENAI_BASE_URL
+        default_model = DEFAULT_GEMINI_MODEL if is_gem else DEFAULT_OPENAI_MODEL
+        return OpenAIConfig(
+            api_key=openai_key,
+            model=os.getenv("OPENAI_MODEL", default_model).strip() or default_model,
+            base_url=os.getenv("OPENAI_BASE_URL", default_base).strip().rstrip("/") or default_base,
+            provider="gemini" if is_gem else "openai",
+        )
+
+    if gemini_key:
+        return OpenAIConfig(
+            api_key=gemini_key,
+            model=os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL,
+            base_url=os.getenv("GEMINI_BASE_URL", DEFAULT_GEMINI_BASE_URL).strip().rstrip("/")
+            or DEFAULT_GEMINI_BASE_URL,
+            provider="gemini",
+        )
+
     return OpenAIConfig(
-        api_key=os.getenv("OPENAI_API_KEY", "").strip(),
+        api_key="",
         model=os.getenv("OPENAI_MODEL", DEFAULT_OPENAI_MODEL).strip() or DEFAULT_OPENAI_MODEL,
         base_url=os.getenv("OPENAI_BASE_URL", DEFAULT_OPENAI_BASE_URL).strip().rstrip("/")
         or DEFAULT_OPENAI_BASE_URL,
+        provider="openai",
     )
 
 

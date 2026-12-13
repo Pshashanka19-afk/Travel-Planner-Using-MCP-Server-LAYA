@@ -8,20 +8,18 @@
  *   - Side-by-side AI Travel Intelligence Panel powered strictly by verified backend trip payloads
  */
 (function () {
-  const CARTO_DARK_TILES = [
-    "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-    "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-    "https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+  const OSM_DARK_TILES = [
+    "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
   ];
 
   const CATEGORY_META = {
-    hotel: { label: "Hotel", color: "#C6A66B", bg: "#2B2416", icon: "H" },
-    restaurant: { label: "Dining", color: "#E2955A", bg: "#2E1F14", icon: "R" },
-    place: { label: "Attraction", color: "#36A982", bg: "#122B22", icon: "A" },
-    attraction: { label: "Attraction", color: "#36A982", bg: "#122B22", icon: "A" },
-    activity: { label: "Activity", color: "#58C79F", bg: "#132E24", icon: "✦" },
-    transport: { label: "Transport Hub", color: "#DCEBFA", bg: "#192A38", icon: "T" },
-    gem: { label: "Hidden Gem", color: "#E5C17B", bg: "#2B2415", icon: "◆" },
+    hotel: { label: "Hotel", color: "#C6A66B", bg: "#262119", icon: "H" },
+    restaurant: { label: "Dining", color: "#D49B6A", bg: "#292018", icon: "R" },
+    place: { label: "Attraction", color: "#DEC088", bg: "#242119", icon: "A" },
+    attraction: { label: "Attraction", color: "#DEC088", bg: "#242119", icon: "A" },
+    activity: { label: "Activity", color: "#C6A66B", bg: "#242119", icon: "✦" },
+    transport: { label: "Transport Hub", color: "#DCEBFA", bg: "#1B2129", icon: "T" },
+    gem: { label: "Hidden Gem", color: "#E5C17B", bg: "#262119", icon: "◆" },
   };
 
   const SHOWCASE_CORRIDORS = [
@@ -193,11 +191,11 @@
     return {
       version: 8,
       sources: {
-        "carto-dark": {
+        "osm-raster": {
           type: "raster",
-          tiles: CARTO_DARK_TILES,
+          tiles: OSM_DARK_TILES,
           tileSize: 256,
-          attribution: "© OpenStreetMap contributors © CARTO",
+          attribution: "© OpenStreetMap contributors",
         },
         "intercity-route": {
           type: "geojson",
@@ -212,16 +210,17 @@
         {
           id: "bg-forest",
           type: "background",
-          paint: { "background-color": "#101c18" },
+          paint: { "background-color": "#141615" },
         },
         {
-          id: "carto-dark-layer",
+          id: "osm-dark-layer",
           type: "raster",
-          source: "carto-dark",
+          source: "osm-raster",
           paint: {
-            "raster-opacity": 0.92,
-            "raster-saturation": -0.35,
-            "raster-contrast": 0.08,
+            "raster-opacity": 0.78,
+            "raster-saturation": -0.72,
+            "raster-brightness-max": 0.56,
+            "raster-contrast": 0.18,
           },
         },
         {
@@ -230,7 +229,7 @@
           source: "intercity-route",
           layout: { "line-cap": "round", "line-join": "round" },
           paint: {
-            "line-color": "#0b1512",
+            "line-color": "#0d0f0e",
             "line-width": 6,
             "line-opacity": 0.7,
           },
@@ -241,7 +240,7 @@
           source: "intercity-route",
           layout: { "line-cap": "round", "line-join": "round" },
           paint: {
-            "line-color": "#36a982",
+            "line-color": "#C6A66B",
             "line-width": 3,
             "line-dasharray": [2, 1.4],
             "line-opacity": 0.95,

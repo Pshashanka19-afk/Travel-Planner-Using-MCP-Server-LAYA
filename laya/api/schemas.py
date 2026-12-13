@@ -81,6 +81,13 @@ class AgentPlanRequest(BaseModel):
     user_name: str | None = Field(default=None, max_length=150)
     gender: str | None = Field(default=None, max_length=32)
 
+    @field_validator("optimization_priority", mode="before")
+    @classmethod
+    def _normalize_optimization_priority(cls, v: Any) -> Any:
+        if isinstance(v, str) and v.strip().lower() in {"", "auto", "default"}:
+            return None
+        return v
+
 
 class AgentChatRequest(BaseModel):
     """Conversational follow-up request to the Laya AI Tourist Guide."""

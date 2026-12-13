@@ -336,3 +336,51 @@ def test_multilingual_female_voice_nine_languages_execution_and_capabilities(
     assert ov["response_language"] == "en-IN"
     assert ov["language_overridden"] is True
     assert "Hello" in ov["spoken_reply"]
+
+
+def test_voice_english_budget_not_french_and_llm_coercion_resilience(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from laya.services.voice_languages import detect_language_from_text
+
+    assert detect_language_from_text("Reduce my budget by 20%", fallback_lang="en-IN") == "en-IN"
+
+    _mock_all_voice_providers(monkeypatch)
+
+    async def fake_llm(_msg, _ctx):
+        return {
+            "intent": "create_trip",
+            "destination": "Coorg",
+            "duration_days": "3 days",
+            "travellers": "2 people",
+            "budget": "15,000 INR",
+            "dietary_preferences": "vegetarian",
+            "detected_language": "en-IN",
+        }, "gemini"
+
+    monkeypatch.setattr("laya.services.voice_assistant._extract_with_llm_if_configured", fake_llm)
+    resp = _voice_call(client, "Book a quick nature getaway", {})
+    assert resp["status"] == "ok"
+    assert resp["structured_command"]["duration_days"] == 3
+    assert resp["structured_command"]["travellers"] == 2
+    assert resp["structured_command"]["budget"] == 15000.0
+    assert resp["structured_command"]["dietary_preferences"] == ["vegetarian"]
+
+
+def test_wake_word_hey_laya_and_command_stripping(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_all_voice_providers(monkeypatch)
+
+    bare = _voice_call(client, "Heyy Laya", {})
+    assert bare["status"] == "ok"
+    assert bare["structured_command"]["intent"] == "greeting"
+
+    cmd = _voice_call(client, "Heyy Laya plan a 3 day trip to Coorg under 12000 rupees", {})
+    assert cmd["status"] == "ok"
+    assert cmd["structured_command"]["intent"] == "create_trip"
+    assert cmd["structured_command"]["destination"] == "Coorg"
+    assert cmd["structured_command"]["duration_days"] == 3
+    assert cmd["structured_command"]["budget"] == 12000.0

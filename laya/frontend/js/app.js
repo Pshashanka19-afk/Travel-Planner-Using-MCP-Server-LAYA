@@ -45,11 +45,15 @@
     displayCurrency: "USD",
     trips: [],
     chatHistory: [],
-    voiceEnabled: true,
+    voiceEnabled: false,
+    voiceRepliesUserEnabled: false,
     voiceMuted: false,
     voiceAvailable: true,
     voiceUnavailableMessage: "",
     recognition: null,
+    wakeRecognition: null,
+    wakeStandbyActive: false,
+    wakePausedByUser: false,
     voiceSessionActive: false,
     voiceProcessing: false,
     voiceIsSpeaking: false,
@@ -149,14 +153,22 @@
   function loadVoicePrefs() {
     try {
       const raw = window.localStorage?.getItem(VOICE_PREFS_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        state.voicePrefs = { ...state.voicePrefs, ...parsed };
-        state.voiceMuted = Boolean(state.voicePrefs.muted);
-        state.voiceEnabled = !state.voiceMuted;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          state.voicePrefs = { ...state.voicePrefs, ...parsed };
+          state.voiceMuted = Boolean(state.voicePrefs.muted);
+        }
       }
     } catch (_e) {}
+    if (!state.voicePrefs.lang || /^en-(?:US|GB|AU)$/i.test(state.voicePrefs.lang)) {
+      state.voicePrefs.lang = "en-IN";
+    }
+    if (state.voicePrefs.micLang && /^en-(?:US|GB|AU)$/i.test(state.voicePrefs.micLang)) {
+      state.voicePrefs.micLang = "en-IN";
+    }
+    state.voiceEnabled = false;
+    if ($("voice-language")) $("voice-language").value = state.voicePrefs.lang;
   }
 
   function saveVoicePrefs() {
@@ -198,6 +210,7 @@
   function setVoiceUiState(mode) {
     const pill = $("voice-state-pill");
     const wave = $("voice-waveform-bars");
+    const feedback = $("voice-feedback-inline");
     const stopListenBtn = $("voice-stop-listen-btn");
     const stopSpeakBtn = $("voice-stop-speak-btn");
     const settingsStopBtn = $("voice-settings-stop-btn");
@@ -217,6 +230,10 @@
       } else {
         pill.textContent = "Ready";
       }
+    }
+    if (feedback) {
+      const hasTranscript = Boolean(($("voice-transcript")?.textContent || "").trim());
+      feedback.hidden = !state.voiceSessionActive && mode !== "thinking" && mode !== "speaking" && !hasTranscript;
     }
     if (wave) {
       wave.classList.toggle("is-active", mode === "listening" || mode === "speaking");
@@ -242,10 +259,9 @@
     list.innerHTML = state.voiceConversation
       .map((turn) => {
         const isUser = turn.role === "user";
-        const badge = turn.action ? ` · ${escapeHtml(turn.action)}` : "";
         return `
           <div class="voice-history-item ${isUser ? "is-user" : "is-assistant"}">
-            <div class="voice-history-meta">${isUser ? "You" : "Laya AI"}${badge}</div>
+            <div class="voice-history-meta">${isUser ? "You" : "Laya"}</div>
             <div>${escapeHtml(turn.content)}</div>
           </div>
         `;
@@ -483,12 +499,15 @@
       `;
       if (langSel) {
         langSel.innerHTML = groupedHtml;
-        if (state.voicePrefs.lang && Array.from(langSel.options).some((o) => o.value === state.voicePrefs.lang)) {
-          langSel.value = state.voicePrefs.lang;
+        const targetLang = state.voicePrefs.lang || "en-IN";
+        if (Array.from(langSel.options).some((o) => o.value === targetLang)) {
+          langSel.value = targetLang;
+        } else {
+          langSel.value = "en-IN";
         }
       }
       if (micSel) {
-        micSel.innerHTML = `<option value="auto">Match Conversation Language</option>${groupedHtml}`;
+        micSel.innerHTML = `<option value="auto">Match Conversation Language (en-IN)</option>${groupedHtml}`;
         if (state.voicePrefs.micLang && Array.from(micSel.options).some((o) => o.value === state.voicePrefs.micLang)) {
           micSel.value = state.voicePrefs.micLang;
         }
@@ -517,6 +536,7 @@
       state.voiceProcessing = false;
       setVoiceUiState(state.voiceSessionActive ? "listening" : "ready");
       if (state.voiceSessionActive && !state.recognition) window.setTimeout(() => startVoiceInput("assistant"), 350);
+      else if (!state.voiceSessionActive && !state.wakePausedByUser) maybeStartWakeWordListener();
       return false;
     }
 
@@ -697,10 +717,142 @@
     }
   }
 
-  function stopVoiceSession() {
+  const WAKE_PHRASE_RE = /\b(?:he+y+|hi+|ok(?:ay)?|hello+|yo+|ह+े+|हा+य+)\s*[,:.\s-]*(?:l+a+y+a+|leia|liya|liah|laia|layer|लया|ಲಯಾ|லயா|లయా)\b/i;
+
+  function parseWakePhrase(transcript) {
+    const raw = String(transcript || "").trim();
+    if (!raw) return null;
+    const match = WAKE_PHRASE_RE.exec(raw);
+    if (!match) return null;
+    const trailing = raw
+      .slice(match.index + match[0].length)
+      .replace(/^[\s,.:;!?-]+/, "")
+      .trim();
+    return { matched: match[0], command: trailing };
+  }
+
+  function playWakeChime() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      [587.33, 880].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.06, now + idx * 0.08 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.08);
+        osc.stop(now + idx * 0.08 + 0.18);
+      });
+      window.setTimeout(() => ctx.close?.().catch(() => {}), 500);
+    } catch (_e) {}
+  }
+
+  function stopWakeWordListener() {
+    state.wakeStandbyActive = false;
+    if (state.wakeRecognition) {
+      try { state.wakeRecognition.onend = null; state.wakeRecognition.stop(); } catch (_e) {}
+      state.wakeRecognition = null;
+    }
+  }
+
+  function startWakeWordListener() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (
+      !SpeechRecognition ||
+      !window.isSecureContext ||
+      !state.user ||
+      state.wakePausedByUser ||
+      state.voiceSessionActive ||
+      state.voiceIsSpeaking ||
+      state.recognition ||
+      state.wakeRecognition
+    ) {
+      return;
+    }
+    const wr = new SpeechRecognition();
+    state.wakeRecognition = wr;
+    state.wakeStandbyActive = true;
+    const convLang = $("voice-language")?.value || state.voicePrefs.lang || "en-IN";
+    wr.lang = convLang;
+    wr.continuous = true;
+    wr.interimResults = true;
+    wr.maxAlternatives = 2;
+
+    wr.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const res = event.results[i];
+        const transcript = res?.[0]?.transcript || "";
+        const wakeHit = parseWakePhrase(transcript);
+        if (!wakeHit) continue;
+        // Wait for final utterance if the user is still speaking a full command right after "Hey Laya"
+        if (!res.isFinal && wakeHit.command.length < 4) continue;
+        stopWakeWordListener();
+        playWakeChime();
+        state.wakePausedByUser = false;
+        if (wakeHit.command) {
+          state.voiceEnabled = !state.voiceMuted;
+          const feedback = $("voice-feedback-inline");
+          if (feedback) feedback.hidden = false;
+          routeVoiceCommand(wakeHit.command);
+        } else {
+          startVoiceSession({ fromWakeWord: true });
+        }
+        return;
+      }
+    };
+
+    wr.onerror = (event) => {
+      if (event.error === "not-allowed" || event.error === "service-not-allowed" || event.error === "audio-capture") {
+        stopWakeWordListener();
+      }
+    };
+
+    wr.onend = () => {
+      state.wakeRecognition = null;
+      if (
+        state.wakeStandbyActive &&
+        !state.wakePausedByUser &&
+        !state.voiceSessionActive &&
+        !state.voiceIsSpeaking &&
+        !state.recognition
+      ) {
+        window.setTimeout(() => startWakeWordListener(), 550);
+      }
+    };
+
+    try {
+      wr.start();
+    } catch (_e) {
+      state.wakeRecognition = null;
+      state.wakeStandbyActive = false;
+    }
+  }
+
+  async function maybeStartWakeWordListener() {
+    if (state.wakePausedByUser || state.voiceSessionActive || !state.user) return;
+    if (!navigator.permissions?.query) return;
+    try {
+      const perm = await navigator.permissions.query({ name: "microphone" });
+      if (perm.state === "granted") {
+        startWakeWordListener();
+      }
+    } catch (_e) {
+      // Browser does not support microphone permission query cleanly
+    }
+  }
+
+  function stopVoiceSession(opts = {}) {
     state.voiceSessionActive = false;
     state.voiceProcessing = false;
     state.voiceIsSpeaking = false;
+    if (opts.disableWake) state.wakePausedByUser = true;
     if (state.recognition) {
       try { state.recognition.stop(); } catch (_e) {}
       state.recognition = null;
@@ -714,12 +866,17 @@
     button?.classList.remove("is-listening", "is-session-active");
     button?.setAttribute("aria-pressed", "false");
     const label = button?.querySelector(".main-voice-label");
-    if (label) label.textContent = "Voice Assistant";
-    setVoiceUiState("paused");
-    setVoiceStatus("Voice session paused. Tap the microphone when you are ready.");
+    if (label) label.textContent = "Speak with Laya";
+    setVoiceUiState("ready");
+    setVoiceStatus("");
+    if (!opts.disableWake && !state.wakePausedByUser) {
+      window.setTimeout(() => maybeStartWakeWordListener(), 450);
+    }
   }
 
-  async function startVoiceSession() {
+  async function startVoiceSession(opts = {}) {
+    stopWakeWordListener();
+    state.wakePausedByUser = false;
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition || !window.isSecureContext) {
       const msg = !window.isSecureContext
@@ -737,15 +894,11 @@
     state.voiceEnabled = !state.voiceMuted;
     $("main-voice-btn")?.setAttribute("aria-pressed", "true");
     $("main-voice-btn")?.classList.add("is-session-active");
-    const drawer = $("voice-console-drawer");
-    if (drawer) drawer.hidden = false;
-    setVoiceStatus("Requesting microphone access...");
+    const feedback = $("voice-feedback-inline");
+    if (feedback) feedback.hidden = false;
+    setVoiceStatus(opts.fromWakeWord ? "Yes, I'm listening..." : "Listening... speak naturally.");
     setVoiceUiState("listening");
-    const micOk = await startMicWaveform();
-    if (!micOk) {
-      stopVoiceSession();
-      return;
-    }
+    // Start SpeechRecognition directly without holding an exclusive getUserMedia stream lock
     startVoiceInput("assistant");
   }
 
@@ -796,7 +949,8 @@
         state.voiceTripDraft = res.session_context;
       }
 
-      const replyLang = res.response_language || activeLang;
+      const rawReplyLang = res.response_language || activeLang || "en-IN";
+      const replyLang = rawReplyLang === "en-US" ? "en-IN" : rawReplyLang;
       if (res.auto_detected && replyLang && $("voice-language")) {
         const langSel = $("voice-language");
         if (Array.from(langSel.options).some((o) => o.value === replyLang)) {
@@ -816,7 +970,7 @@
         return;
       }
       if (uiAction === "stop_listening") {
-        stopVoiceSession();
+        stopVoiceSession({ disableWake: true });
         return;
       }
       if (uiAction === "sync_planner_form") {
@@ -832,6 +986,9 @@
         setPage("guide");
         setGuideStep("details");
       } else if (uiAction === "apply_guide_payload" && res.trip_payload) {
+        state.voiceSessionActive = false;
+        $("main-voice-btn")?.classList.remove("is-listening", "is-session-active");
+        $("main-voice-btn")?.setAttribute("aria-pressed", "false");
         applyGuidePayload(res.trip_payload, true);
         $("page-guide")?.classList.remove("voice-home");
       } else if (uiAction === "update_days_guide" && res.data?.days_guide && state.activeGuide) {
@@ -1014,11 +1171,12 @@
   }
 
   /* ==================== AUTHENTICATION FLOW ==================== */
-  function showAuthScreen() {
+  function showAuthScreen(opts = {}) {
     state.user = null;
     $("auth-screen").style.display = "flex";
     $("main-app").style.display = "none";
     $("main-app").classList.remove("is-ready");
+    window.LayaCinematicAuth?.mount({ startAtAuth: Boolean(opts.skipIntro) });
   }
 
   function getFirstName() {
@@ -1162,9 +1320,28 @@
     return `Have an amazing time exploring ${shortCity}! ✨`;
   }
 
+  function getChatAvatarUrl() {
+    if (!state._chatAvatarUrl && window.LayaCharacter3D?.renderAvatarSnapshot) {
+      state._chatAvatarUrl = window.LayaCharacter3D.renderAvatarSnapshot(240);
+    }
+    return state._chatAvatarUrl || "";
+  }
+
+  function applyChatCharacterAvatar() {
+    const avatarUrl = getChatAvatarUrl();
+    const headerImg = $("chat-header-avatar");
+    if (headerImg && avatarUrl) {
+      headerImg.src = avatarUrl;
+    }
+    document.querySelectorAll(".chat-msg-avatar, .chat-empty-avatar").forEach((img) => {
+      if (avatarUrl) img.src = avatarUrl;
+    });
+  }
+
   function refreshPersonaGreetings() {
     const g = state.gender || "neutral";
     const first = getFirstName();
+    applyChatCharacterAvatar();
 
     const step1 = $("step1-guide-greeting");
     if (step1) {
@@ -1198,6 +1375,7 @@
   function enterAuthenticatedApp(user) {
     state.user = user;
     state.gender = user.gender || localStorage.getItem("tp_guide_gender") || "neutral";
+    window.LayaCinematicAuth?.unmount();
     $("auth-screen").style.display = "none";
     const app = $("main-app");
     app.style.display = "block";
@@ -1205,12 +1383,14 @@
 
     const displayName = user.name || user.email || user.user_id || "Traveler";
     $("user-name-badge").textContent = displayName;
+    applyChatCharacterAvatar();
     if ($("plan-currency")) $("plan-currency").value = state.currency;
 
     refreshPersonaGreetings();
     refreshHealth();
     loadLiveFxRates();
     loadLocalAtmosphere();
+    loadLayaRecommendations({ city: state.currentLocation || "Chennai" });
     setPage("guide");
     setGuideStep("place");
     loadPreferencesIntoForm();
@@ -1232,6 +1412,155 @@
       window.LayaEditorialMotion?.init();
     }
     window.LayaEditorialMotion?.playHeroEntrance();
+    maybeStartWakeWordListener();
+  }
+
+  function renderLayaRecommendations(data) {
+    if (!data) return;
+    const heading = $("laya-rec-heading");
+    if (heading) {
+      heading.textContent = `${data.headline || "Laya Recommendations"} · Next ${data.window_days || 3} Days (${data.start_date} → ${data.end_date})`;
+    }
+    const homeWeatherEl = $("laya-rec-home-weather");
+    if (homeWeatherEl) {
+      const hw = data.home_weather || {};
+      homeWeatherEl.textContent = hw.available
+        ? `Live in ${data.user_city}: ${hw.summary}`
+        : `Origin: ${data.user_city}`;
+    }
+    const indiaIntro = $("laya-rec-india-intro");
+    if (indiaIntro) {
+      indiaIntro.textContent = data.india_intro || "";
+    }
+    const indiaGrid = $("laya-rec-india-grid");
+    if (indiaGrid) {
+      const picks = data.india_recommendations || [];
+      if (!picks.length) {
+        indiaGrid.innerHTML = `<div class="loading-card">No India recommendations returned for this query.</div>`;
+      } else {
+        indiaGrid.innerHTML = picks
+          .map((item) => {
+            const wSummary = item.weather?.summary || "Seasonal travel window";
+            const badgeTag = item.nearby_from_user_city ? `Easy from ${data.user_city}` : item.vibe;
+            return `
+              <article class="laya-rec-card">
+                <div class="laya-rec-card-media">
+                  <img src="${escapeHtml(item.image || "/static/assets/hero-travel.jpg")}" alt="${escapeHtml(item.name)}" loading="lazy" />
+                  <div class="laya-rec-card-scrim" aria-hidden="true"></div>
+                  <span class="laya-rec-rank-pill">${escapeHtml(item.day_label || `Place ${item.rank}`)}</span>
+                  <span class="laya-rec-vibe-pill">${escapeHtml(badgeTag || "India")}</span>
+                </div>
+                <div class="laya-rec-card-body">
+                  <div class="laya-rec-card-head">
+                    <h3>${escapeHtml(item.name)}</h3>
+                    <span class="laya-rec-state">${escapeHtml(item.state || "India")}</span>
+                  </div>
+                  <p class="laya-rec-weather-line">🌤️ ${escapeHtml(wSummary)}</p>
+                  <p class="laya-rec-reason">${escapeHtml(item.reason || "")}</p>
+                  <div class="laya-rec-card-actions">
+                    <button class="btn-orange-sm js-rec-plan" type="button" data-place="${escapeHtml(item.query || item.name)}" data-origin="${escapeHtml(data.user_city || "Chennai")}" data-start="${escapeHtml(data.start_date || "")}" data-end="${escapeHtml(data.end_date || "")}">✨ Plan 3-Day Trip →</button>
+                    <button class="btn-outline-sm js-rec-explore" type="button" data-place="${escapeHtml(item.query || item.name)}">Explore</button>
+                  </div>
+                </div>
+              </article>
+            `;
+          })
+          .join("");
+      }
+    }
+
+    const localInfo = data.local_places_around || {};
+    const localIntro = $("laya-rec-local-intro");
+    if (localIntro) {
+      localIntro.textContent = data.local_intro || `For local places around ${data.user_city}:`;
+    }
+    const localMeta = $("laya-rec-local-meta");
+    if (localMeta) {
+      const chips = [];
+      if (localInfo.season_note) {
+        chips.push(`<div class="laya-local-highlight"><strong>Seasonal Local Pulse:</strong> ${escapeHtml(localInfo.season_note)}</div>`);
+      }
+      const guide = localInfo.city_guide;
+      if (guide && Array.isArray(guide.foods) && guide.foods.length) {
+        chips.push(`<div class="laya-local-tags"><strong>Local Flavors:</strong> ${guide.foods.map((f) => `<span class="vibe-chip">${escapeHtml(f)}</span>`).join("")}</div>`);
+      }
+      if (Array.isArray(localInfo.suggested_day_trips) && localInfo.suggested_day_trips.length) {
+        chips.push(
+          `<div class="laya-local-tags"><strong>Nearby Escapes:</strong> ${localInfo.suggested_day_trips
+            .map((spot) => `<button class="vibe-chip js-rec-explore" type="button" data-place="${escapeHtml(spot)}">${escapeHtml(spot)} →</button>`)
+            .join("")}</div>`
+        );
+      }
+      if (chips.length) {
+        localMeta.innerHTML = chips.join("");
+        localMeta.hidden = false;
+      } else {
+        localMeta.hidden = true;
+      }
+    }
+
+    const localGrid = $("laya-rec-local-grid");
+    if (localGrid) {
+      const localPlaces = localInfo.places || [];
+      if (!localPlaces.length) {
+        localGrid.innerHTML = `
+          <div class="laya-local-empty">
+            <p class="muted-dark">Click <strong>Explore ${escapeHtml(data.user_city)}</strong> to load live mapped attractions around ${escapeHtml(data.user_city)}.</p>
+            <button class="btn-outline-sm js-rec-explore" type="button" data-place="${escapeHtml(data.user_city)}">Explore ${escapeHtml(data.user_city)} →</button>
+          </div>
+        `;
+      } else {
+        localGrid.innerHTML = localPlaces
+          .map((p) => {
+            const distText = p.distance_km != null ? `${Number(p.distance_km).toFixed(1)} km away` : "Nearby";
+            const cat = p.category || "Attraction";
+            const mapsUrl =
+              p.latitude != null && p.longitude != null
+                ? `https://www.openstreetmap.org/?mlat=${p.latitude}&mlon=${p.longitude}#map=15/${p.latitude}/${p.longitude}`
+                : "";
+            return `
+              <article class="laya-local-card">
+                <div class="laya-local-card-top">
+                  <span class="laya-local-cat">${escapeHtml(cat)}</span>
+                  <span class="laya-local-dist">${escapeHtml(distText)}</span>
+                </div>
+                <h4>${escapeHtml(p.name)}</h4>
+                <p class="muted-dark">${escapeHtml(p.description || p.address || `Local landmark in ${data.user_city}`)}</p>
+                <div class="laya-local-card-actions">
+                  ${p.wikipedia_url ? `<a class="btn-outline-sm" href="${escapeHtml(p.wikipedia_url)}" target="_blank" rel="noopener">Wikipedia</a>` : ""}
+                  ${mapsUrl ? `<a class="btn-outline-sm" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener">Map</a>` : ""}
+                  <button class="btn-orange-sm js-rec-explore" type="button" data-place="${escapeHtml(`${p.name}, ${data.user_city}`)}">Explore</button>
+                </div>
+              </article>
+            `;
+          })
+          .join("");
+      }
+    }
+  }
+
+  async function loadLayaRecommendations(opts = {}) {
+    const city = String(opts.city || $("laya-rec-city-input")?.value || state.currentLocation || "Chennai").trim() || "Chennai";
+    const indiaGrid = $("laya-rec-india-grid");
+    if (indiaGrid && !opts.silent) {
+      indiaGrid.innerHTML = `<div class="loading-card">Checking live 3-day weather &amp; seasonal picks from ${escapeHtml(city)}…</div>`;
+    }
+    try {
+      const data = await API.getLayaRecommendations({
+        city,
+        days: 3,
+        lat: opts.lat,
+        lon: opts.lon,
+        user_name: state.user?.name || "",
+        gender: state.gender || "neutral",
+      });
+      state.lastLayaRecommendations = data;
+      renderLayaRecommendations(data);
+    } catch (err) {
+      if (indiaGrid) {
+        indiaGrid.innerHTML = `<div class="loading-card">Could not load Laya Recommendations right now (${escapeHtml(err.message)}).</div>`;
+      }
+    }
   }
 
   function loadLocalAtmosphere() {
@@ -1255,6 +1584,17 @@
         if (noteEl) noteEl.textContent = `${greeting}, ${firstName} · Live local weather in ${location.origin}: ${summary}${tempText}`;
         state.currentWeather = weather;
         state.currentLocation = location.origin;
+        const recCityInput = $("laya-rec-city-input");
+        if (recCityInput && !state._customRecCityEdited) {
+          recCityInput.value = location.origin;
+        }
+        if (!state._customRecCityEdited) {
+          loadLayaRecommendations({
+            city: location.origin,
+            lat: position.coords.latitude,
+            lon: position.coords.longitude,
+          });
+        }
       } catch (_error) {
         document.body.dataset.weatherMood = "unknown";
       }
@@ -1427,13 +1767,79 @@
     }
   }
 
-  const AI_GEN_STAGES = [
-    { icon: "🚆", text: "Finding transportation...", pct: 16, stage: 0 },
-    { icon: "🏨", text: "Comparing hotels...", pct: 34, stage: 1 },
-    { icon: "🍽️", text: "Discovering restaurants...", pct: 52, stage: 2 },
-    { icon: "🏛️", text: "Finding attractions...", pct: 70, stage: 3 },
-    { icon: "💰", text: "Optimizing the budget...", pct: 86, stage: 4 },
-    { icon: "🧭", text: "Building the itinerary...", pct: 95, stage: 5 },
+  const DESTINATION_FACTS = {
+    imphal: [
+      "Loktak Lake near Imphal holds the world's only floating national park (Keibul Lamjao), built on natural floating mats of vegetation called phumdis.",
+      "Ima Keithel in Imphal is Asia's largest all-women run market, thriving for over 500 years.",
+      "Kangla Fort sits along the Imphal River and served as the historic royal seat of the Kingdom of Manipur.",
+    ],
+    goa: [
+      "Over 30% of Goa is forested sanctuary land — far beyond its 105 km Arabian Sea coastline.",
+      "Old Goa's Basilica of Bom Jesus is a UNESCO World Heritage landmark dating back to 1605.",
+      "Fontainhas in Panaji preserves Asia's largest Latin Quarter of ochre-and-indigo Portuguese-era homes.",
+    ],
+    munnar: [
+      "Munnar's high-altitude tea estates sit around 1,600 metres where three mountain streams — Mudrapuzha, Nallathanni, and Kundala — meet.",
+      "Once every twelve years, the blue Neelakurinji blossom blankets Munnar's Eravikulam slopes.",
+      "Eravikulam National Park above Munnar protects the largest wild population of the endangered Nilgiri Tahr.",
+    ],
+    jaipur: [
+      "Jaipur was Asia's first planned grid city, designed in 1727 around ancient Vastu Shilpa principles.",
+      "Hawa Mahal's 953 honeycomb windows act as natural Venturi cooling chimneys against desert heat.",
+      "The Jantar Mantar in Jaipur still houses the world's largest stone sundial, accurate to two seconds.",
+    ],
+    sikkim: [
+      "Sikkim was the world's first 100% organic state and sits beside Khangchendzonga, Earth's third-highest peak.",
+      "Yumthang Valley turns into a Himalayan alpine meadow of over 24 species of rhododendrons each spring.",
+      "Tsomgo Lake at 3,753 metres freezes in winter and reflects golden alpine ridges at dawn.",
+    ],
+    manali: [
+      "Manali sits at the northern end of Kullu Valley along the Beas River corridor leading into Lahaul via the 9 km Atal Tunnel.",
+      "Hadimba Devi Temple rests inside a centuries-old cedar forest above Old Manali built without mortar in 1553.",
+      "Solang Valley transitions effortlessly from alpine paragliding meadows in summer to snow trails in winter.",
+    ],
+    chennai: [
+      "Marina Beach stretches roughly 13 km along the Bay of Bengal as India's longest natural urban shoreline.",
+      "Mylapore's Kapaleeshwarar neighbourhood predates colonial Madras by over a millennium with living Carnatic music heritage.",
+      "Fort St. George (1644) contains St. Mary's Church, the oldest surviving Anglican church in India.",
+    ],
+    bengaluru: [
+      "Lalbagh Botanical Garden houses a volcanic Peninsular Gneiss rock outcrop dating back nearly 3 billion years.",
+      "Cubbon Park covers over 300 acres of shaded rain trees, bamboo groves, and neoclassical civic architecture in central Bengaluru.",
+      "Despite sitting inland on the Deccan plateau, Bengaluru's 900-metre elevation keeps evenings noticeably cooler year-round.",
+    ],
+    tokyo: [
+      "Tokyo blends neon districts like Shibuya with centuries-old quiet cedar shrines such as Meiji Jingu set inside a 170-acre urban forest.",
+      "Tokyo holds more Michelin-starred restaurants than any other city on Earth, yet neighborhood ramen counters stay fiercely affordable.",
+      "Shinkansen bullet trains linking Tokyo and Kyoto run within seconds of schedule across 500+ km.",
+    ],
+    paris: [
+      "Paris is divided into 20 spiral-numbered arrondissements radiating outward from Île de la Cité along the Seine.",
+      "Every tree along Paris boulevards is measured, mapped, and tended individually by city arborists.",
+      "Pont Neuf is paradoxically Paris's oldest standing stone bridge across the Seine, completed in 1607.",
+    ],
+  };
+
+  const GENERIC_PLACE_FACTS = [
+    "Quiet morning hours between 6:30 AM and 9:00 AM let you experience major landmarks before day-trip crowds arrive.",
+    "Pairing a central neighborhood stay with walkable local markets often cuts daily transit time in half.",
+    "Regional street breakfasts usually reflect centuries of local harvest history faster than fine-dining menus.",
+    "Scheduling one unhurried afternoon without fixed tickets gives every journey room for spontaneous local discoveries.",
+  ];
+
+  function getFactsForDestination(placeText) {
+    const lower = String(placeText || "").toLowerCase();
+    for (const [key, list] of Object.entries(DESTINATION_FACTS)) {
+      if (lower.includes(key)) return list;
+    }
+    return GENERIC_PLACE_FACTS;
+  }
+
+  const CALM_PROGRESS_STEPS = [
+    { icon: "🧭", text: "Mapping scenic routes...", pct: 22 },
+    { icon: "🏡", text: "Selecting calm stays near your sights...", pct: 50 },
+    { icon: "🌿", text: "Gathering local highlights & dining...", pct: 78 },
+    { icon: "✨", text: "Shaping your day-by-day plan...", pct: 95 },
   ];
   let aiGenTimer = null;
   let aiGenStartAt = 0;
@@ -1444,28 +1850,26 @@
     btn.classList.toggle("is-loading", isLoading);
     btn.setAttribute("aria-busy", String(isLoading));
     const label = btn.querySelector(".btn-label");
-    if (label) label.textContent = isLoading ? "Planning Autonomous Trip..." : "✨ Validate & Generate Trip →";
+    if (label) label.textContent = isLoading ? "Planning your trip..." : "Plan My Trip →";
   }
 
-  function setAiGenVisual(pct, icon, message, stageIdx) {
+  function setAiGenVisual(pct, icon, message, factText) {
     const ring = $("ai-gen-ring-fg");
     const pctEl = $("ai-gen-pct");
     const iconEl = $("ai-gen-icon");
     const msgEl = $("ai-gen-message");
+    const factEl = $("ai-gen-fact-text");
     const circumference = 326.73;
     if (ring) ring.style.strokeDashoffset = String(circumference * (1 - Math.max(0, Math.min(100, pct)) / 100));
     if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
     if (msgEl && message) msgEl.textContent = message;
+    if (factEl && factText) factEl.textContent = factText;
     if (iconEl && icon && iconEl.textContent !== icon) {
       iconEl.textContent = icon;
       iconEl.classList.remove("is-swapping");
       void iconEl.offsetWidth;
       iconEl.classList.add("is-swapping");
     }
-    document.querySelectorAll(".ai-gen-steps li").forEach((li, idx) => {
-      li.classList.toggle("is-done", idx < stageIdx);
-      li.classList.toggle("is-active", idx === stageIdx);
-    });
   }
 
   function startAiGenAnimation() {
@@ -1474,26 +1878,29 @@
     window.clearInterval(aiGenTimer);
     aiGenStartAt = performance.now();
     overlay.hidden = false;
+    const placeLabel = state.placeQuery || $("guide-dest-heading")?.textContent || "";
+    const facts = getFactsForDestination(placeLabel);
     let idx = 0;
-    setAiGenVisual(AI_GEN_STAGES[0].pct, AI_GEN_STAGES[0].icon, AI_GEN_STAGES[0].text, 0);
+    setAiGenVisual(CALM_PROGRESS_STEPS[0].pct, CALM_PROGRESS_STEPS[0].icon, CALM_PROGRESS_STEPS[0].text, facts[0]);
     aiGenTimer = window.setInterval(() => {
-      idx = Math.min(AI_GEN_STAGES.length - 1, idx + 1);
-      const s = AI_GEN_STAGES[idx];
-      setAiGenVisual(s.pct, s.icon, s.text, s.stage);
-    }, 650);
+      idx += 1;
+      const step = CALM_PROGRESS_STEPS[Math.min(CALM_PROGRESS_STEPS.length - 1, idx)];
+      const fact = facts[idx % facts.length];
+      setAiGenVisual(step.pct, step.icon, step.text, fact);
+    }, 1800);
   }
 
   async function completeAiGenAnimation() {
     const overlay = $("ai-gen-overlay");
     if (!overlay || overlay.hidden) return;
     const elapsed = performance.now() - aiGenStartAt;
-    if (!prefersReducedMotion() && elapsed < 1200) {
-      await new Promise((r) => window.setTimeout(r, 1200 - elapsed));
+    if (!prefersReducedMotion() && elapsed < 1000) {
+      await new Promise((r) => window.setTimeout(r, 1000 - elapsed));
     }
     window.clearInterval(aiGenTimer);
-    setAiGenVisual(100, "🎉", "Your complete autonomous trip package is ready!", 6);
+    setAiGenVisual(100, "✨", "Your journey is ready.");
     if (!prefersReducedMotion()) {
-      await new Promise((r) => window.setTimeout(r, 320));
+      await new Promise((r) => window.setTimeout(r, 260));
     }
     overlay.hidden = true;
   }
@@ -1506,66 +1913,89 @@
 
   /* ==================== NAVIGATION & STEPS ==================== */
   function setPage(pageName) {
+    const safePage = pageName === "intelligence" ? "guide" : pageName;
     runWithViewTransition(() => {
-      state.activePage = pageName;
-      $("main-app")?.classList.toggle("tool-active", pageName !== "guide");
+      state.activePage = safePage;
+      $("main-app")?.classList.toggle("tool-active", safePage !== "guide");
+      $("main-app")?.classList.toggle("is-trip-page", safePage === "guide" && state.guideStep === "workspace");
       document.querySelectorAll(".seg-btn").forEach((btn) => {
-        const isMatch = btn.dataset.page === pageName;
+        const isMatch = btn.dataset.page === safePage;
         btn.classList.toggle("is-active", isMatch);
         if (isMatch) btn.setAttribute("aria-current", "page");
         else btn.removeAttribute("aria-current");
       });
       document.querySelectorAll(".page-section").forEach((sec) => {
-        sec.classList.toggle("is-active", sec.id === `page-${pageName}`);
+        sec.classList.toggle("is-active", sec.id === `page-${safePage}`);
       });
     });
+    if (safePage !== "guide" && window.location.hash === "#/trip") {
+      window.history.replaceState(null, "", `#/${safePage}`);
+    }
+    window.scrollTo({ top: 0, behavior: "auto" });
     window.dispatchEvent(new Event("scroll"));
 
-    if (pageName === "trips") {
+    if (safePage === "trips") {
       loadTrips();
-    } else if (pageName === "history") {
+    } else if (safePage === "history") {
       loadHistory("hotels");
-    } else if (pageName === "dashboard") {
+    } else if (safePage === "dashboard") {
       loadAndRenderDashboard();
-    } else if (pageName === "discover") {
+    } else if (safePage === "discover") {
       if (!state.discoverLastPayload) {
         runGlobalPlacesDiscovery({ page: 1 });
       }
-    } else if (pageName === "intelligence") {
-      const targetLoc = $("intel-location")?.value?.trim() || state.activeGuide?.short_destination || "Sikkim";
-      loadAndRenderIntelligence("standalone-intel-results", targetLoc, {
-        currency: $("intel-currency")?.value || "INR",
-      });
     }
   }
 
-  function setGuideStep(step) {
+  function inferTravelCategory(placeText, selectedGeo) {
+    const country = String(selectedGeo?.country || "").trim().toLowerCase();
+    if (country) {
+      return country === "india" || country === "in" ? "domestic" : "international";
+    }
+    const text = String(placeText || "").trim().toLowerCase();
+    if (!text) return "domestic";
+    if (/\bindia\b/.test(text)) return "domestic";
+    const intlHints = [
+      "paris", "france", "tokyo", "kyoto", "osaka", "japan", "bangkok", "phuket",
+      "chiang mai", "thailand", "dubai", "abu dhabi", "uae", "bali", "indonesia",
+      "singapore", "london", "uk", "united kingdom", "new york", "usa", "united states",
+      "switzerland", "zurich", "italy", "rome", "venice", "spain", "barcelona",
+      "madrid", "maldives", "sri lanka", "colombo", "vietnam", "hanoi", "malaysia",
+      "kuala lumpur", "nepal", "kathmandu", "bhutan", "europe", "australia", "sydney"
+    ];
+    return intlHints.some((hint) => text.includes(hint)) ? "international" : "domestic";
+  }
+
+  function setGuideStep(step, opts = {}) {
     runWithViewTransition(() => {
       state.guideStep = step;
       $("guide-step-place")?.classList.toggle("is-active", step === "place");
       $("guide-step-details")?.classList.toggle("is-active", step === "details");
       $("guide-workspace")?.classList.toggle("is-active", step === "workspace");
+      $("main-app")?.classList.toggle("is-trip-page", state.activePage === "guide" && step === "workspace");
     });
 
+    if (step === "workspace") {
+      if (!opts.fromHistory && window.location.hash !== "#/trip") {
+        window.history.pushState({ step: "workspace" }, "", "#/trip");
+      }
+      window.scrollTo({ top: 0, behavior: "auto" });
+      return;
+    }
+
+    if (!opts.fromHistory && window.location.hash === "#/trip") {
+      window.history.replaceState({ step }, "", "#/home");
+    }
     if (step === "place") {
       refreshPersonaGreetings();
-      if (state.travelCategory === "international") {
-        window.setTimeout(() => $("intl-step1-country")?.focus(), 80);
-      } else {
-        window.setTimeout(() => $("place-blank-input")?.focus(), 80);
-      }
+      window.setTimeout(() => $("place-blank-input")?.focus(), 80);
     } else if (step === "details") {
-      if (state.travelCategory === "international") {
-        const ctry = ($("intl-step1-country")?.value || "").trim();
-        const cty = ($("intl-step1-city")?.value || "").trim();
-        if (ctry && $("plan-intl-country") && !$("plan-intl-country").value) $("plan-intl-country").value = ctry;
-        if (cty && $("plan-intl-city") && !$("plan-intl-city").value) $("plan-intl-city").value = cty;
-      }
       const preview = state.selectedGeo?.display_name || (
         state.placeQuery.length > 120
           ? `${state.placeQuery.slice(0, 120)}…`
           : state.placeQuery
       );
+      setTravelCategory(inferTravelCategory(preview || state.placeQuery, state.selectedGeo));
       $("chosen-place-preview").textContent = preview || "Your Destination";
       refreshPersonaGreetings();
       updateFxPreview();
@@ -1576,22 +2006,9 @@
   function setTravelCategory(cat) {
     const mode = cat === "international" ? "international" : "domestic";
     state.travelCategory = mode;
-
-    document.querySelectorAll(".travel-cat-card[data-travel-category]").forEach((btn) => {
-      btn.classList.toggle("is-active", btn.dataset.travelCategory === mode);
-    });
-
     const isIntl = mode === "international";
-    if ($("intl-step1-fields")) $("intl-step1-fields").hidden = !isIntl;
-    if ($("intl-step2-fields")) $("intl-step2-fields").hidden = !isIntl;
-    if ($("domestic-step1-heading")) $("domestic-step1-heading").hidden = isIntl;
-    if ($("place-blank-input")) $("place-blank-input").required = !isIntl;
 
-    if ($("step1-category-hint")) {
-      $("step1-category-hint").textContent = isIntl
-        ? "International mode plans trips from India abroad in INR (+ live FX conversion) including flights, visa estimates, insurance & airport transfers."
-        : "Domestic mode supports every Indian state, city, town, village, and destination in INR.";
-    }
+    if ($("place-blank-input")) $("place-blank-input").required = true;
 
     const transEl = $("plan-transport");
     if (transEl) {
@@ -2203,12 +2620,30 @@
   function appendChatMessage(role, text, cards) {
     state.chatHistory.push({ role, text, cards });
     renderChatMessages();
-    if (role === "guide") speakGuideReply(text);
+    if (role === "guide" && state.voiceRepliesUserEnabled) {
+      speakGuideReply(text);
+    }
   }
 
   function renderChatMessages() {
     const box = $("chat-messages");
     if (!box) return;
+    const avatarUrl = getChatAvatarUrl();
+    applyChatCharacterAvatar();
+
+    if (!state.chatHistory.length) {
+      box.innerHTML = `
+        <div id="chat-empty-state" class="chat-empty-state">
+          <div class="chat-empty-avatar-ring">
+            <img class="chat-empty-avatar" src="${escapeHtml(avatarUrl)}" alt="Laya travel companion" width="84" height="84" />
+          </div>
+          <h4>Ask your Laya companion</h4>
+          <p class="muted-dark">Want to swap a day, discover quieter trails, or adjust your budget? Start a conversation below.</p>
+        </div>
+      `;
+      return;
+    }
+
     box.innerHTML = state.chatHistory
       .map((m) => {
         const isUser = m.role === "user";
@@ -2237,11 +2672,21 @@
               .join("")}</div>`;
           }
         }
+        if (isUser) {
+          return `
+          <div class="chat-bubble is-user">
+            <div class="chat-role">You</div>
+            <div class="chat-text">${formatGuideMarkdown(m.text)}</div>
+          </div>`;
+        }
         return `
-        <div class="chat-bubble ${isUser ? "is-user" : "is-guide"}">
-          <div class="chat-role">${isUser ? "You" : "Laya AI Guide"}</div>
-          <div class="chat-text">${formatGuideMarkdown(m.text)}</div>
-          ${extraHtml}
+        <div class="chat-msg-row">
+          <img class="chat-msg-avatar" src="${escapeHtml(avatarUrl)}" alt="Laya travel companion" width="34" height="34" />
+          <div class="chat-bubble is-guide">
+            <div class="chat-role">Laya</div>
+            <div class="chat-text">${formatGuideMarkdown(m.text)}</div>
+            ${extraHtml}
+          </div>
         </div>`;
       })
       .join("");
@@ -2733,11 +3178,9 @@
       lat: res.destination_coords?.latitude ?? res.hotels?.[0]?.latitude ?? null,
       lon: res.destination_coords?.longitude ?? res.hotels?.[0]?.longitude ?? null,
     });
-    loadAndRenderIntelligence("guide-intelligence-panel", res.short_destination || dest, {
-      currency: tripCurr,
-      start_date: trip.start_date || null,
-      end_date: trip.end_date || null,
-    });
+    if ($("guide-intelligence-panel")) {
+      $("guide-intelligence-panel").hidden = true;
+    }
     if (trip.trip_id) {
       loadAndRenderPackingList(trip.trip_id);
       loadAndRenderCollab(trip.trip_id);
@@ -3403,7 +3846,7 @@
     });
 
     $("main-voice-btn")?.addEventListener("click", () => {
-      if (state.voiceSessionActive) stopVoiceSession();
+      if (state.voiceSessionActive) stopVoiceSession({ disableWake: true });
       else startVoiceSession();
     });
     $("voice-stop-listen-btn")?.addEventListener("click", stopVoiceSession);
@@ -3498,11 +3941,12 @@
       event.currentTarget.textContent = voiceFocused ? "Show trip planning form" : "Voice focus mode";
     });
     $("voice-replies-btn")?.addEventListener("click", (event) => {
-      state.voiceMuted = !state.voiceMuted;
-      state.voiceEnabled = !state.voiceMuted;
-      if (state.voiceMuted) stopSpeakingNow();
-      event.currentTarget.setAttribute("aria-pressed", String(state.voiceEnabled));
-      event.currentTarget.textContent = state.voiceEnabled ? "Replies on" : "Replies off";
+      state.voiceRepliesUserEnabled = !state.voiceRepliesUserEnabled;
+      state.voiceEnabled = state.voiceRepliesUserEnabled;
+      state.voiceMuted = !state.voiceRepliesUserEnabled;
+      if (!state.voiceRepliesUserEnabled) stopSpeakingNow();
+      event.currentTarget.setAttribute("aria-pressed", String(state.voiceRepliesUserEnabled));
+      event.currentTarget.textContent = state.voiceRepliesUserEnabled ? "Replies on" : "Replies off";
     });
     document.querySelectorAll(".js-toggle-password").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -4122,11 +4566,51 @@
               </div>
             </article>`;
           }
-          const title = fare.mode === "trains" ? `${journey.train_name || "Train"} (${journey.train_number || ""})` : `${journey.origin || ""} → ${journey.destination || ""}`;
-          const details = fare.mode === "trains"
-            ? `${journey.origin || ""} → ${journey.destination || ""} · ${journey.departure || ""}–${journey.arrival || ""} · ${journey.class_code || ""}`
-            : `${journey.origin || ""} → ${journey.destination || ""} · ${journey.stops ?? 0} stop(s)`;
-          return `<article class="trip-card"><h3>${escapeHtml(title)} · ${escapeHtml(fare.status)}</h3><p><strong>${escapeHtml(fare.currency)} ${Number(fare.fare).toLocaleString()}</strong> · ${escapeHtml(fare.provider)}</p><p>${escapeHtml(details)}</p><small>Retrieved ${escapeHtml(fare.retrieved_at)}</small></article>`;
+          if (fare.mode === "trains") {
+            const origSt = journey.origin_station || {};
+            const destSt = journey.destination_station || {};
+            const depT = journey.departure_time || journey.departure || "Check IRCTC";
+            const arrT = journey.arrival_time || journey.arrival || "Schedule";
+            const durText = journey.duration_label || (journey.duration_minutes ? `${Math.floor(journey.duration_minutes / 60)}h ${journey.duration_minutes % 60}m` : "");
+            const stopsNote = journey.stops != null ? `${journey.stops} halt(s)` : (journey.train_type || "Express");
+            const classLabel = journey.class_name || journey.class_code || "3A";
+            return `
+            <article class="fare-offer-card">
+              <div class="fare-offer-head">
+                <div class="fare-airline-meta">
+                  <span class="fare-airline-name">${escapeHtml(journey.train_name || "Express Train")}</span>
+                  ${journey.train_number ? `<span class="fare-flight-no">#${escapeHtml(journey.train_number)}</span>` : ""}
+                  <span class="trip-status-pill status-active">${escapeHtml(classLabel)}</span>
+                </div>
+                <div class="fare-price-block">
+                  <span class="fare-price-amount">${escapeHtml(formatMoney(fare.fare, fare.currency))}</span>
+                  <small class="muted-dark">${escapeHtml(fare.provider || "RailRadar")}</small>
+                </div>
+              </div>
+              <div class="fare-route-grid">
+                <div class="fare-leg">
+                  <strong>${escapeHtml(depT)} · ${escapeHtml(origSt.code || journey.origin || "")}</strong>
+                  <span>${escapeHtml(origSt.name || journey.origin || "")}</span>
+                </div>
+                <div class="fare-duration-mid">
+                  <span>${escapeHtml(durText)}</span>
+                  <span class="fare-duration-bar" aria-hidden="true"></span>
+                  <span>${escapeHtml(stopsNote)}</span>
+                </div>
+                <div class="fare-leg is-end">
+                  <strong>${escapeHtml(arrT)} · ${escapeHtml(destSt.code || journey.destination || "")}</strong>
+                  <span>${escapeHtml(destSt.name || journey.destination || "")}</span>
+                </div>
+              </div>
+              <div class="fare-offer-foot">
+                <small class="muted-dark">${escapeHtml(fare.fare_note || "Live Indian Railways schedule")}</small>
+                ${journey.booking_url ? `<a class="btn-orange-sm" href="${escapeHtml(journey.booking_url)}" target="_blank" rel="noopener">Book on IRCTC ↗</a>` : ""}
+              </div>
+            </article>`;
+          }
+          const title = `${journey.origin || ""} → ${journey.destination || ""}`;
+          const details = `${journey.origin || ""} → ${journey.destination || ""} · ${journey.stops ?? 0} stop(s)`;
+          return `<article class="trip-card"><h3>${escapeHtml(title)} · ${escapeHtml(fare.status)}</h3><p><strong>${escapeHtml(fare.currency)} ${Number(fare.fare).toLocaleString()}</strong> · ${escapeHtml(fare.provider)}</p><p>${escapeHtml(details)}</p></article>`;
         }).join("");
 
         const best = data.comparison?.winner;
@@ -4216,7 +4700,11 @@
         });
         API.setToken(res.token);
         showToast(`Welcome back, ${res.user.name || res.user.user_id}!`);
-        enterAuthenticatedApp(res.user);
+        if (window.LayaCinematicAuth?.playLoginSuccessTransition) {
+          window.LayaCinematicAuth.playLoginSuccessTransition(() => enterAuthenticatedApp(res.user));
+        } else {
+          enterAuthenticatedApp(res.user);
+        }
       } catch (err) {
         setAuthError(err.message);
       } finally {
@@ -4239,7 +4727,11 @@
         });
         API.setToken(res.token);
         showToast(`Account created! Welcome, ${res.user.name}!`);
-        enterAuthenticatedApp(res.user);
+        if (window.LayaCinematicAuth?.playLoginSuccessTransition) {
+          window.LayaCinematicAuth.playLoginSuccessTransition(() => enterAuthenticatedApp(res.user));
+        } else {
+          enterAuthenticatedApp(res.user);
+        }
       } catch (err) {
         setAuthError(err.message);
       } finally {
@@ -4247,6 +4739,78 @@
         btn.textContent = "CREATE ACCOUNT & CONTINUE →";
       }
     });
+
+    // Laya Recommendations Controls
+    $("laya-rec-city-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      state._customRecCityEdited = true;
+      const city = $("laya-rec-city-input")?.value.trim() || "Chennai";
+      loadLayaRecommendations({ city });
+    });
+
+    $("laya-rec-detect-btn")?.addEventListener("click", () => {
+      if (!navigator.geolocation) {
+        showToast("Browser location is unavailable. Type your city manually.", true);
+        return;
+      }
+      const btn = $("laya-rec-detect-btn");
+      btn.disabled = true;
+      btn.textContent = "Locating…";
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            const loc = await API.resolveFareOrigin(pos.coords.latitude, pos.coords.longitude);
+            const city = loc.origin || "Chennai";
+            state._customRecCityEdited = false;
+            state.currentLocation = city;
+            if ($("laya-rec-city-input")) $("laya-rec-city-input").value = city;
+            await loadLayaRecommendations({ city, lat: pos.coords.latitude, lon: pos.coords.longitude });
+            showToast(`Updated recommendations for ${city}!`);
+          } catch (err) {
+            showToast(err.message || "Could not detect your city.", true);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = "📍 My Location";
+          }
+        },
+        () => {
+          btn.disabled = false;
+          btn.textContent = "📍 My Location";
+          showToast("Location permission denied. Type your city above instead.", true);
+        },
+        { enableHighAccuracy: false, timeout: 10000 }
+      );
+    });
+
+    const handleRecSectionClick = (e) => {
+      const planBtn = e.target.closest(".js-rec-plan[data-place]");
+      if (planBtn) {
+        const placeText = planBtn.dataset.place || "";
+        const originCity = planBtn.dataset.origin || "";
+        const startD = planBtn.dataset.start || "";
+        const endD = planBtn.dataset.end || "";
+        state.selectedGeo = null;
+        state.placeQuery = placeText;
+        if ($("place-blank-input")) {
+          $("place-blank-input").value = placeText;
+          autoResizeTextarea($("place-blank-input"));
+        }
+        if ($("plan-origin") && originCity) $("plan-origin").value = originCity;
+        if ($("plan-start-date") && startD) $("plan-start-date").value = startD;
+        if ($("plan-end-date") && endD) $("plan-end-date").value = endD;
+        setPage("guide");
+        setGuideStep("details");
+        return;
+      }
+      const exploreBtn = e.target.closest(".js-rec-explore[data-place]");
+      if (exploreBtn) {
+        const placeText = exploreBtn.dataset.place || "";
+        if ($("discover-location")) $("discover-location").value = placeText;
+        setPage("discover");
+        runGlobalPlacesDiscovery({ location: placeText, page: 1, clearCoords: true, clearBbox: true });
+      }
+    };
+    $("laya-recommendations-section")?.addEventListener("click", handleRecSectionClick);
 
     $("signout-btn")?.addEventListener("click", async () => {
       stopVoiceSession();
@@ -4258,19 +4822,40 @@
       API.setToken("");
       state.activeGuide = null;
       state.chatHistory = [];
-      showAuthScreen();
+      showAuthScreen({ skipIntro: true });
       showToast("Signed out safely.");
     });
 
     // 3D Intro Controls
-    $("preview-intro-btn")?.addEventListener("click", () => window.LayaIntro?.start());
+    $("preview-intro-btn")?.addEventListener("click", () => window.LayaCinematicAuth?.mount({ startAtAuth: false }));
     $("replay-intro-btn")?.addEventListener("click", () => window.LayaIntro?.start());
     $("skip-intro-btn")?.addEventListener("click", () => window.LayaIntro?.skip());
+
+    // Browser Back / Hash Navigation so planned trips act like real multi-page routes
+    window.addEventListener("hashchange", () => {
+      const h = window.location.hash || "#/home";
+      if (h === "#/trip" && state.activeGuide) {
+        setPage("guide");
+        setGuideStep("workspace", { fromHistory: true });
+      } else if (h === "#/home" || h === "" || h === "#") {
+        setPage("guide");
+        setGuideStep("place", { fromHistory: true });
+      } else if (h.startsWith("#/")) {
+        const target = h.slice(2);
+        if (["discover", "fares", "trips", "dashboard", "history"].includes(target)) {
+          setPage(target);
+        }
+      }
+    });
 
     // Segmented Navbar Toggles
     document.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        setPage(btn.dataset.page);
+        const p = btn.dataset.page;
+        if (p === "guide" && state.guideStep === "workspace") {
+          setGuideStep("place");
+        }
+        setPage(p);
         $("app-menu").hidden = true;
         $("app-menu-toggle")?.setAttribute("aria-expanded", "false");
       });
@@ -4431,32 +5016,15 @@
       });
     });
 
-    document.querySelectorAll(".travel-cat-card[data-travel-category]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        setTravelCategory(btn.dataset.travelCategory || "domestic");
-      });
-    });
-
     $("step-place-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      if (state.travelCategory === "international") {
-        const country = ($("intl-step1-country")?.value || "").trim();
-        const city = ($("intl-step1-city")?.value || "").trim();
-        if (!country || !city) {
-          showToast("Please enter both destination country and destination city for International travel.", true);
-          return;
-        }
-        state.placeQuery = `${city}, ${country}`;
-        if ($("plan-intl-country")) $("plan-intl-country").value = country;
-        if ($("plan-intl-city")) $("plan-intl-city").value = city;
-      } else {
-        const val = (placeInput?.value || "").trim();
-        if (!val) {
-          showToast("Please fill in where you want to plan your trip.", true);
-          return;
-        }
-        state.placeQuery = val;
+      const val = (placeInput?.value || "").trim();
+      if (!val) {
+        showToast("Please fill in where you want to plan your trip.", true);
+        return;
       }
+      state.placeQuery = val;
+      setTravelCategory(inferTravelCategory(val, state.selectedGeo));
       hidePlaceSuggestions();
       setGuideStep("details");
     });
@@ -4475,26 +5043,23 @@
       const end = $("plan-end-date").value;
       const budget = Number($("plan-budget").value);
       const travellers = Number($("plan-travellers").value || 1);
-      const intlCountry = ($("plan-intl-country")?.value || "").trim() || null;
-      const intlCity = ($("plan-intl-city")?.value || "").trim() || null;
-      const destText =
-        state.travelCategory === "international" && intlCountry && intlCity
-          ? `${intlCity}, ${intlCountry}`
-          : state.placeQuery || ($("place-blank-input")?.value || "").trim();
+      const destText = state.placeQuery || ($("place-blank-input")?.value || "").trim();
       if (!destText) {
         showToast("Please specify your destination first.", true);
         return;
       }
+      const effCategory = inferTravelCategory(destText, state.selectedGeo);
+      state.travelCategory = effCategory;
       const btn = $("check-feasibility-btn");
       btn.disabled = true;
       btn.textContent = "Checking Feasibility...";
       try {
         const res = await API.checkFeasibility({
-          travel_category: state.travelCategory,
+          travel_category: effCategory,
           origin: $("plan-origin")?.value?.trim() || "Bengaluru",
           destination: destText,
-          destination_country: intlCountry,
-          destination_city: intlCity,
+          destination_country: state.selectedGeo?.country || null,
+          destination_city: state.selectedGeo?.city || null,
           start_date: start,
           end_date: end,
           travellers,
@@ -4575,7 +5140,7 @@
       }
       const budget = Number($("plan-budget").value);
       const travellers = Number($("plan-travellers").value || 2);
-      const travellingWith = $("plan-companions").value;
+      const travellingWith = $("plan-companions")?.value || (travellers <= 1 ? "solo" : "friends");
 
       if (!start || !end) {
         showToast("Please select your travel start and end dates or duration.", true);
@@ -4590,11 +5155,6 @@
         return;
       }
 
-      if (!travellingWith) {
-        showToast("Choose who you are traveling with so I can tailor the plan.", true);
-        return;
-      }
-
       const btn = $("plan-submit-btn");
       setGenerateButtonLoading(btn, true);
       startAiGenAnimation();
@@ -4602,13 +5162,11 @@
         const chosenCurrency = ($("plan-currency")?.value || "INR").toUpperCase();
         const selectedPrefs = Array.from(document.querySelectorAll("#plan-preferences-pills .pref-pill.is-active")).map((p) => p.dataset.pref).filter(Boolean);
         const dietaryVal = ($("plan-dietary")?.value || "").trim();
-        const priorityVal = ($("plan-priority")?.value || "auto").trim();
-        const intlCountry = ($("plan-intl-country")?.value || "").trim() || null;
-        const intlCity = ($("plan-intl-city")?.value || "").trim() || null;
-        const effQuery =
-          state.travelCategory === "international" && intlCountry && intlCity
-            ? `${intlCity}, ${intlCountry}`
-            : state.placeQuery;
+        const rawPriority = ($("plan-priority")?.value || "").trim();
+        const priorityVal = ["cheapest", "best_value", "most_comfortable"].includes(rawPriority) ? rawPriority : null;
+        const effQuery = state.placeQuery;
+        const effCategory = inferTravelCategory(effQuery, state.selectedGeo);
+        state.travelCategory = effCategory;
         const res = await API.planGuidedTrip({
           place_query: effQuery,
           start_date: start,
@@ -4623,9 +5181,9 @@
           bounding_box: state.selectedGeo?.bounding_box ?? null,
           resolved_label: state.selectedGeo?.display_name ?? null,
           origin: $("plan-origin")?.value?.trim() || "Bengaluru",
-          travel_category: state.travelCategory,
-          destination_country: intlCountry,
-          destination_city: intlCity,
+          travel_category: effCategory,
+          destination_country: state.selectedGeo?.country || null,
+          destination_city: state.selectedGeo?.city || null,
           travel_style: $("plan-style")?.value || "standard",
           preferences: selectedPrefs,
           preferred_transport: $("plan-transport")?.value || null,

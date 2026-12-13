@@ -37,6 +37,8 @@ def test_hotel_search_uses_osm_live_provider_when_no_api_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("GOOGLE_PLACES_API_KEY", raising=False)
+    monkeypatch.delenv("SERPAPI_KEY", raising=False)
+    monkeypatch.delenv("SERP_API_KEY", raising=False)
     monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
     monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
     monkeypatch.delenv("LAYA_HOTEL_API_URL", raising=False)
@@ -117,6 +119,44 @@ def test_hotel_search_prefers_amadeus_when_configured(
     assert res["source"] == "amadeus"
     assert res["hotels"][0]["price_per_night"] == 280.0
     assert res["hotels"][0]["currency"] == "EUR"
+
+
+def test_hotel_search_uses_serpapi_google_hotels_when_configured(
+    mock_db: MockDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
+    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("LAYA_HOTEL_API_URL", raising=False)
+    monkeypatch.setenv("SERPAPI_KEY", "serp_test_hotel_key")
+
+    async def fake_serp_hotels(api_key, location, **kwargs):
+        return [
+            HotelResult(
+                hotel_id="serp_0_hyatt",
+                name="Hyatt Centric MG Road Bangalore",
+                location=location,
+                rating=4.2,
+                review_count=10115,
+                price_per_night=103.0,
+                currency="USD",
+                hotel_type="hotel",
+                latitude=12.97,
+                longitude=77.62,
+                amenities=["Pool", "Free Wi-Fi"],
+                website="https://www.hyatt.com/example",
+                source="google_hotels_serpapi",
+            )
+        ]
+
+    monkeypatch.setattr("laya.services.hotel_search.fetch_serpapi_hotels", fake_serp_hotels)
+    res = asyncio.run(
+        search_hotels_service("Bengaluru", 150.0, 2, user_id="u_serp", db=mock_db)
+    )
+    assert res["source"] == "google_hotels_serpapi"
+    assert res["hotels"][0]["name"] == "Hyatt Centric MG Road Bangalore"
+    assert res["hotels"][0]["price_per_night"] == 103.0
+    assert res["hotels"][0]["rating"] == 4.2
 
 
 def test_places_and_restaurants_prefer_google_places_when_key_set(

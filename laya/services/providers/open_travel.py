@@ -176,8 +176,33 @@ def extract_location_candidates(raw_query: str) -> list[str]:
     return candidates
 
 
+_INDIA_DISAMBIGUATION_ALIASES: dict[str, tuple[str, str, float, float]] = {
+    "goa": ("Goa, India", "India", 15.2993, 74.1240),
+    "sikkim": ("Gangtok, Sikkim, India", "India", 27.3314, 88.6138),
+    "coorg": ("Madikeri, Kodagu, Karnataka, India", "India", 12.4244, 75.7382),
+    "kodagu": ("Madikeri, Kodagu, Karnataka, India", "India", 12.4244, 75.7382),
+    "munnar": ("Munnar, Kerala, India", "India", 10.0889, 77.0595),
+    "imphal": ("Imphal, Manipur, India", "India", 24.8170, 93.9368),
+    "leh": ("Leh, Ladakh, India", "India", 34.1526, 77.5771),
+    "ladakh": ("Leh, Ladakh, India", "India", 34.1526, 77.5771),
+}
+
+
 async def _geocode_single(client: httpx.AsyncClient, query: str) -> GeoLocation | None:
     """Attempt to geocode coordinates or a destination via Open-Meteo then Photon (no bulk Nominatim)."""
+    norm_key = " ".join((query or "").strip().lower().split())
+    if norm_key in _INDIA_DISAMBIGUATION_ALIASES:
+        disp, ctry, lat_v, lon_v = _INDIA_DISAMBIGUATION_ALIASES[norm_key]
+        return GeoLocation(
+            query=query,
+            display_name=disp,
+            latitude=lat_v,
+            longitude=lon_v,
+            bounding_box=None,
+            country=ctry,
+            place_type="place",
+            source="canonical_india_alias",
+        )
     parsed_coords = parse_coordinates(query)
     if parsed_coords is not None:
         lat, lon = parsed_coords
@@ -255,6 +280,13 @@ async def _geocode_single(client: httpx.AsyncClient, query: str) -> GeoLocation 
                 None,
             )
             first = matched
+        elif norm_key in {"goa", "delhi", "mumbai", "chennai", "bengaluru", "bangalore", "jaipur", "kochi", "udaipur", "manali", "ooty", "mysuru", "mysore"}:
+            india_match = next(
+                (item for item in om_results if "india" in str(item.get("country") or "").lower()),
+                None,
+            )
+            if india_match is not None:
+                first = india_match
         if first is not None:
             display = ", ".join(
                 str(x)

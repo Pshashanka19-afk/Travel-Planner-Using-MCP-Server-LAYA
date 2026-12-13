@@ -27,6 +27,7 @@ from laya.api.routes import (
 from laya.services.auth import AuthenticationError
 from laya.services.local_ai import LocalAIUnavailableError
 from laya.services.providers.railcore import RailCoreError
+from laya.services.providers.railradar import RailRadarError
 from laya.config import ConfigurationError, redact_mongodb_uri
 from laya.db.connection import (
     DatabaseConnectionError,
@@ -148,6 +149,10 @@ def create_app() -> FastAPI:
 
     @application.exception_handler(RailCoreError)
     async def handle_railcore_error(_request: Request, exc: RailCoreError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"status": "error", "error_type": "rail_provider_error", "message": str(exc)})
+
+    @application.exception_handler(RailRadarError)
+    async def handle_railradar_error(_request: Request, exc: RailRadarError) -> JSONResponse:
         return JSONResponse(status_code=502, content={"status": "error", "error_type": "rail_provider_error", "message": str(exc)})
 
     @application.exception_handler(LocalAIUnavailableError)

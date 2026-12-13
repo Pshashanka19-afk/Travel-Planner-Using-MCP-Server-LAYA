@@ -74,32 +74,64 @@ def _signed_headers(*, api_key: str, signing_secret: str = "", path: str,
     return headers, query
 
 
+_MAJOR_RAILHEAD_OVERRIDES: dict[str, str] = {
+    "goa": "MAO",
+    "north goa": "THVM",
+    "south goa": "MAO",
+    "panaji": "KRMI",
+    "munnar": "AWY",
+    "coorg": "MYS",
+    "madikeri": "MYS",
+    "sikkim": "NJP",
+    "gangtok": "NJP",
+    "darjeeling": "NJP",
+    "ooty": "CBE",
+    "kodaikanal": "KQN",
+    "pondicherry": "PDY",
+    "puducherry": "PDY",
+    "manali": "CDG",
+    "shimla": "KLK",
+    "leh": "JAT",
+    "ladakh": "JAT",
+}
+
+
 async def search_railcore_fares(*, api_key: str, origin: str, destination: str,
                                 travel_date: date, signing_secret: str = "") -> list[dict[str, Any]]:
     """Resolve city inputs to station codes and return route fares with schedule details."""
     async with httpx.AsyncClient(timeout=20.0) as client:
         async def station_code(query: str) -> str:
+            cleaned = query.strip().lower().split(",")[0].strip()
+            if cleaned in _MAJOR_RAILHEAD_OVERRIDES:
+                return _MAJOR_RAILHEAD_OVERRIDES[cleaned]
             path = "/v1/stations/search"
             params = {"q": query, "limit": "5"}
             headers, query_string = _signed_headers(api_key=api_key, signing_secret=signing_secret, path=path, params=params)
             response = await client.get(f"https://ir.railcore.tech{path}?{query_string}", headers=headers)
+            if response.status_code == 404:
+                return ""
             _check_response(response)
             body = response.json()
             _check_payload(body, response)
             candidates = (body.get("data") or {}).get("results") or []
             if not candidates:
                 raise ValueError(f"No Indian rail station matched {query!r}. Try a station name or code.")
-            # Provider ranks canonical major stations first; users see city-level matches.
-            return str(candidates[0].get("station_code") or "")
+            major = next((c for c in candidates if c.get("is_major")), None)
+            picked = major or candidates[0]
+            return str(picked.get("station_code") or "")
 
         from_code = await station_code(origin)
         to_code = await station_code(destination)
         if not from_code or not to_code:
-            raise ValueError("Could not resolve both origins to Indian rail stations.")
+            return []
+        if from_code == to_code:
+            return []
         route_path = "/v1/routes/trains"
         route_params = {"from": from_code, "to": to_code, "date": travel_date.isoformat(), "quota": "GN", "match": "station"}
         route_headers, route_query = _signed_headers(api_key=api_key, signing_secret=signing_secret, path=route_path, params=route_params)
         route_response = await client.get(f"https://ir.railcore.tech{route_path}?{route_query}", headers=route_headers)
+        if route_response.status_code == 404:
+            return []
         _check_response(route_response)
         route_body = route_response.json()
         _check_payload(route_body, route_response)
@@ -138,4 +170,10 @@ async def search_railcore_fares(*, api_key: str, origin: str, destination: str,
                     "destination": str(train.get("to_station_name") or data.get("to_station_code") or to_code),
                     "class_code": str(item.get("class_code") or "")},
                 "retrieved_at": retrieved_at, "status": result_status})
+    results.sort(
+        key=lambda row: (
+            0 if (row.get("journey") or {}).get("departure") else 1,
+            float(row.get("fare") or 0),
+        )
+    )
     return results

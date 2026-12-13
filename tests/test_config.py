@@ -72,3 +72,25 @@ def test_missing_env_uri_raises_configuration_error(
 
     with pytest.raises(ConfigurationError, match="MONGODB_URI"):
         get_database_config(env_file=empty_env)
+
+
+def test_get_openai_config_supports_gemini_api_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from laya.config import get_openai_config
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("GEMINI_API_KEY=AQ.test_gemini_secret_123\n", encoding="utf-8")
+
+    cfg = get_openai_config(env_file=env_file)
+    assert cfg.enabled is True
+    assert cfg.is_gemini is True
+    assert cfg.provider == "gemini"
+    assert "generativelanguage.googleapis.com" in cfg.base_url
+    assert "gemini" in cfg.model
+    assert "AQ.test_gemini_secret_123" not in repr(cfg)

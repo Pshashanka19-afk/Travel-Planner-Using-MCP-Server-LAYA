@@ -31,6 +31,7 @@ from laya.services.hotel_search import search_hotels_service
 from laya.services.providers.fares import fetch_amadeus_flight_fares
 from laya.services.providers.open_travel import geocode_destination
 from laya.services.providers.railcore import search_railcore_fares
+from laya.services.providers.railradar import search_railradar_fares
 
 logger = logging.getLogger(__name__)
 
@@ -236,27 +237,37 @@ async def _fetch_live_provider_signals(
         if is_international or not cfg.has_train_fares or preferred_transport == "flights":
             return
         try:
-            offers = await search_railcore_fares(
-                api_key=cfg.railcore_api_key,
-                origin=origin,
-                destination=destination,
-                travel_date=travel_date,
-                signing_secret=getattr(cfg, "railcore_hmac_secret", ""),
-            )
+            if getattr(cfg, "has_railradar", False):
+                offers = await search_railradar_fares(
+                    api_key=cfg.railradar_api_key,
+                    origin=origin,
+                    destination=destination,
+                    travel_date=travel_date,
+                )
+                provider_name = "RailRadar"
+            else:
+                offers = await search_railcore_fares(
+                    api_key=cfg.railcore_api_key,
+                    origin=origin,
+                    destination=destination,
+                    travel_date=travel_date,
+                    signing_secret=getattr(cfg, "railcore_hmac_secret", ""),
+                )
+                provider_name = "RailCore Train API"
             if offers:
                 one_way = min(float(o["fare"]) for o in offers if float(o.get("fare") or 0) > 0)
                 train_signal.update(
                     {
                         "source_type": "live",
-                        "provider": "RailCore Train API",
+                        "provider": provider_name,
                         "live_round_trip_per_person_inr": _round_inr(one_way * 2.0),
                         "status": "live",
-                        "note": "Based on lowest live RailCore one-way fare × 2 for round-trip.",
+                        "note": f"Based on lowest live {provider_name} one-way fare × 2 for round-trip.",
                     }
                 )
         except Exception as exc:
             train_signal["status"] = "error"
-            train_signal["note"] = f"RailCore lookup failed ({exc}); fell back to estimated rail band."
+            train_signal["note"] = f"Train lookup failed ({exc}); fell back to estimated rail band."
 
     async def _check_hotels() -> None:
         try:

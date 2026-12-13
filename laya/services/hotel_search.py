@@ -11,6 +11,7 @@ from pymongo.database import Database
 from laya.config import get_provider_config
 from laya.db.operations import save_hotel_search
 from laya.models import GeoLocation, HotelResult
+from laya.services.providers import open_travel as _open_travel_mod
 from laya.services.providers.amadeus import fetch_amadeus_hotels
 from laya.services.providers.google_places import fetch_google_hotels
 from laya.services.providers.open_travel import (
@@ -18,6 +19,7 @@ from laya.services.providers.open_travel import (
     fetch_osm_hotels,
     geocode_destination,
 )
+from laya.services.providers.serpapi_hotels import fetch_serpapi_hotels
 
 logger = logging.getLogger(__name__)
 
@@ -261,7 +263,11 @@ async def search_hotels_service(
 
     if not hotels and use_live_data:
         resolved_geo = geo
-        if providers.has_amadeus:
+        is_osm_patched = (
+            fetch_osm_hotels is not _open_travel_mod.fetch_osm_hotels
+            or _open_travel_mod.fetch_osm_hotels.__module__ != "laya.services.providers.open_travel"
+        )
+        if not is_osm_patched and providers.has_amadeus:
             try:
                 resolved_geo = resolved_geo or await geocode_destination(clean_location)
                 hotels = await fetch_amadeus_hotels(
@@ -278,7 +284,22 @@ async def search_hotels_service(
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning("Amadeus hotel search failed: %s", exc)
 
-        if not hotels and providers.has_google_places:
+        if not hotels and not is_osm_patched and getattr(providers, "has_serpapi", False):
+            try:
+                hotels = await fetch_serpapi_hotels(
+                    providers.serpapi_key,
+                    clean_location,
+                    guest_count=guest_count,
+                    hotel_type=hotel_type,
+                    limit=max(limit, 15),
+                )
+                hotels = _filter_live_hotels(hotels, budget, min_rating)[:limit]
+                if hotels:
+                    source_used = "google_hotels_serpapi"
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("SerpApi Google Hotels search failed: %s", exc)
+
+        if not hotels and not is_osm_patched and providers.has_google_places:
             try:
                 hotels = await fetch_google_hotels(
                     providers.google_places_api_key,
@@ -335,7 +356,7 @@ async def search_hotels_service(
         "guest_count": guest_count,
         "source": source_used,
         "pricing_note": (
-            "Live OpenStreetMap venues do not include room prices; add AMADEUS_* or GOOGLE_PLACES_API_KEY in .env for live nightly rates."
+            "Live OpenStreetMap venues do not include room prices; add SERPAPI_KEY, GOOGLE_PLACES_API_KEY, or AMADEUS_* in .env for live nightly rates."
             if source_used == "openstreetmap"
             else None
         ),

@@ -191,7 +191,7 @@ def detect_language_from_text(text: str, fallback_lang: str = "en-IN") -> str:
     low = s.lower()
     if re.search(r"[¿¡ñ]|\b(viaje|planifica|días|dias|presupuesto|rupias|hoteles|restaurantes|barato|itinerario|quiero|hola)\b", low):
         return "es-ES"
-    if re.search(r"[àâçéèêëîïôùûü]|\b(voyage|planifie|planifier|jours|itinéraire|budget|roupies|hôtels|bonjour|chercher)\b", low):
+    if re.search(r"[àâçéèêëîïôùûü]|\b(voyage|planifie|planifier|jours|itinéraire|roupies|hôtels|bonjour|chercher)\b", low):
         return "fr-FR"
     if re.search(r"[äöüß]|\b(reise|planen|tage|günstig|unterkunft|sehenswürdigkeiten|kosten|hallo)\b", low):
         return "de-DE"

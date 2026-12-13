@@ -45,6 +45,33 @@ from laya.services.weather import get_weather_forecast_service
 
 logger = logging.getLogger(__name__)
 
+
+def _safe_int(value: Any, default: int | None = None) -> int | None:
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return int(value)
+    match = re.search(r"-?\d+", str(value).replace(",", ""))
+    return int(match.group(0)) if match else default
+
+
+def _safe_float(value: Any, default: float | None = None) -> float | None:
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    match = re.search(r"-?\d+(?:\.\d+)?", str(value).replace(",", ""))
+    return float(match.group(0)) if match else default
+
+
+def _safe_iso_date(value: Any, fallback: date) -> date:
+    if not value:
+        return fallback
+    try:
+        return date.fromisoformat(str(value).strip()[:10])
+    except ValueError:
+        return fallback
+
 _WORD_NUMBERS: dict[str, int] = {
     "one": 1, "a": 1, "single": 1, "ek": 1,
     "two": 2, "couple": 2, "do": 2,
@@ -174,6 +201,18 @@ def _extract_destination_and_origin(text: str) -> tuple[str | None, str | None]:
 def parse_voice_intent_deterministic(message: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
     """Structured multilingual travel NLU parser for English (IN/US) & Hindi commands."""
     raw = (message or "").strip()
+    wake_match = re.match(
+        r"^(?:he+y+|hi+|ok(?:ay)?|hello+|yo+|ह+े+|हा+य+)\s*[,:.\s-]*(?:l+a+y+a+|leia|liya|liah|laia|layer|लया|ಲಯಾ|லயா|లయా)\b[,:.\s!?-]*",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    is_bare_wake = False
+    if wake_match:
+        stripped_cmd = raw[wake_match.end():].strip()
+        if stripped_cmd:
+            raw = stripped_cmd
+        else:
+            is_bare_wake = True
     low = raw.lower()
     ctx = context or {}
     draft = dict(ctx.get("trip_draft") or {})
@@ -206,8 +245,11 @@ def parse_voice_intent_deterministic(message: str, context: dict[str, Any] | Non
         intent["intent"] = "stop_listening"
         return intent
 
-    # 2. Greetings (English, Hindi, Kannada, Tamil, Telugu, Spanish, French, Japanese, Arabic)
-    if re.match(r"^(hello|hi|hey|namaste|namaskar|good morning|good afternoon|good evening|hola|bonjour|ciao|olá|hallo|नमस्ते|ನಮಸ್ಕಾರ|வணக்கம்|నమస్కారం|こんにちは|مرحبا|أهلا)(?:\s+(?:laya|लया|ಲಯಾ|லயா))?[.!?\s！।]*$", low):
+    # 2. Greetings & bare wake-word ("Hey Laya" / "Heyy Laya")
+    if is_bare_wake:
+        intent["intent"] = "greeting"
+        return intent
+    if re.match(r"^(hello|hi|he+y+|namaste|namaskar|good morning|good afternoon|good evening|hola|bonjour|ciao|olá|hallo|नमस्ते|ನಮಸ್ಕಾರ|வணக்கம்|నమస్కారం|こんにちは|مرحبا|أهلا)(?:\s*[,!\s]+(?:l+a+y+a+|leia|liya|liah|laia|layer|लया|ಲಯಾ|லயா))?[.!?\s！।]*$", low):
         intent["intent"] = "greeting"
         return intent
 
@@ -488,11 +530,15 @@ async def execute_voice_command_service(
         # Only override deterministic intent if deterministic was generic clarify or create_trip
         if det["intent"] == "clarify" and mapped_intent:
             intent_obj["intent"] = mapped_intent
-        if llm_data.get("detected_language") in LANGUAGE_BY_CODE and detected_lang == preferred_lang:
-            detected_lang = str(llm_data["detected_language"])
+        llm_lang = str(llm_data.get("detected_language") or "")
+        if llm_lang in LANGUAGE_BY_CODE and detected_lang == preferred_lang:
+            if not (preferred_lang == "en-IN" and llm_lang.startswith("en-")):
+                detected_lang = llm_lang
         for k in ("destination", "origin", "duration_days", "travellers", "travelling_with", "budget", "currency", "hotel_preference", "day_number", "mode"):
             if intent_obj.get(k) is None and llm_data.get(k) is not None:
                 intent_obj[k] = llm_data[k]
+        if not intent_obj.get("dietary_preferences") and llm_data.get("dietary_preferences"):
+            intent_obj["dietary_preferences"] = llm_data["dietary_preferences"]
 
     response_lang = detected_lang if auto_detect else preferred_lang
     if response_lang not in LANGUAGE_BY_CODE:
@@ -516,27 +562,36 @@ async def execute_voice_command_service(
     elif ctx.get("origin") and not draft.get("origin"):
         draft["origin"] = ctx["origin"]
 
-    if intent_obj.get("duration_days"):
-        draft["duration_days"] = int(intent_obj["duration_days"])
-    if intent_obj.get("travellers"):
-        draft["travellers"] = int(intent_obj["travellers"])
+    dur_parsed = _safe_int(intent_obj.get("duration_days"))
+    if dur_parsed and dur_parsed > 0:
+        draft["duration_days"] = dur_parsed
+    pax_parsed = _safe_int(intent_obj.get("travellers"))
+    if pax_parsed and pax_parsed > 0:
+        draft["travellers"] = pax_parsed
     if intent_obj.get("travelling_with"):
         draft["travelling_with"] = str(intent_obj["travelling_with"])
-    if intent_obj.get("budget") is not None:
+    bud_parsed = _safe_float(intent_obj.get("budget"))
+    if bud_parsed is not None and bud_parsed > 0:
         draft["previous_budget"] = draft.get("budget") or active_trip.get("total_budget")
-        draft["budget"] = float(intent_obj["budget"])
+        draft["budget"] = bud_parsed
         draft["currency"] = intent_obj.get("currency") or draft.get("currency") or "INR"
-    elif intent_obj.get("budget_percent_reduction"):
-        base_b = float(draft.get("budget") or active_trip.get("total_budget") or 0)
-        if base_b > 0:
-            draft["previous_budget"] = base_b
-            draft["budget"] = round(base_b * (1.0 - intent_obj["budget_percent_reduction"] / 100.0))
-            draft["currency"] = draft.get("currency") or active_trip.get("currency") or "INR"
+    else:
+        pct_parsed = _safe_float(intent_obj.get("budget_percent_reduction"))
+        if pct_parsed is not None and 0 < pct_parsed < 100:
+            base_b = _safe_float(draft.get("budget") or active_trip.get("total_budget")) or 0.0
+            if base_b > 0:
+                draft["previous_budget"] = base_b
+                draft["budget"] = round(base_b * (1.0 - pct_parsed / 100.0))
+                draft["currency"] = draft.get("currency") or active_trip.get("currency") or "INR"
 
     if intent_obj.get("travel_category"):
         draft["travel_category"] = intent_obj["travel_category"]
-    if intent_obj.get("dietary_preferences"):
-        draft["dietary_preferences"] = list(dict.fromkeys([*(draft.get("dietary_preferences") or []), *intent_obj["dietary_preferences"]]))
+    raw_diet = intent_obj.get("dietary_preferences")
+    if raw_diet:
+        diet_items = [raw_diet] if isinstance(raw_diet, str) else list(raw_diet)
+        draft["dietary_preferences"] = list(
+            dict.fromkeys([*(draft.get("dietary_preferences") or []), *(str(d) for d in diet_items if d)])
+        )
 
     async def _response(
         spoken_reply: str,
@@ -628,8 +683,8 @@ async def execute_voice_command_service(
                 ui_action="focus_planner_place",
             )
 
-        target_budget = draft.get("budget") or active_trip.get("total_budget")
-        if not target_budget or float(target_budget) <= 0:
+        target_budget = _safe_float(draft.get("budget") or active_trip.get("total_budget"))
+        if not target_budget or target_budget <= 0:
             days_val = draft.get("duration_days")
             days_note = (
                 f" for {days_val} days"
@@ -645,39 +700,44 @@ async def execute_voice_command_service(
             )
 
         # Resolve dates cleanly from active trip or default +7 days
-        days_count = int(draft.get("duration_days") or 3)
-        start_s = draft.get("start_date") or active_trip.get("start_date")
-        if not start_s:
-            start_s = (date.today() + timedelta(days=7)).isoformat()
-        start_dt = date.fromisoformat(str(start_s))
+        days_count = _safe_int(draft.get("duration_days"), 3) or 3
+        default_start = date.today() + timedelta(days=7)
+        start_dt = _safe_iso_date(draft.get("start_date") or active_trip.get("start_date"), default_start)
         end_dt = start_dt + timedelta(days=max(1, days_count) - 1)
         draft["start_date"] = start_dt.isoformat()
         draft["end_date"] = end_dt.isoformat()
 
-        target_pax = int(draft.get("travellers") or active_trip.get("number_of_travellers") or 1)
+        target_pax = _safe_int(draft.get("travellers") or active_trip.get("number_of_travellers"), 1) or 1
         target_with = str(draft.get("travelling_with") or active_trip.get("travelling_with") or ("solo" if target_pax == 1 else "friends"))
         target_curr = str(draft.get("currency") or active_trip.get("currency") or "INR").upper()
         target_origin = str(draft.get("origin") or "Bengaluru")
         t_cat = draft.get("travel_category") or ("international" if target_dest.lower() in _KNOWN_INTERNATIONAL_PLACES else "domestic")
 
-        plan_res = await plan_guided_trip_service(
-            place_query=target_dest,
-            start_date_str=start_dt.isoformat(),
-            end_date_str=end_dt.isoformat(),
-            duration_days=days_count,
-            total_budget=float(target_budget),
-            currency=target_curr,
-            travellers=target_pax,
-            travelling_with=target_with,
-            origin=target_origin,
-            travel_category=t_cat,
-            dietary_preferences=list(draft.get("dietary_preferences") or []),
-            optimization_priority="cheapest" if float(target_budget) <= 10000 and t_cat == "domestic" else "best_value",
-            user_id=user_id,
-            user_name=user_name,
-            gender=gender,
-            db=db,
-        )
+        try:
+            plan_res = await plan_guided_trip_service(
+                place_query=target_dest,
+                start_date_str=start_dt.isoformat(),
+                end_date_str=end_dt.isoformat(),
+                duration_days=days_count,
+                total_budget=float(target_budget),
+                currency=target_curr,
+                travellers=target_pax,
+                travelling_with=target_with,
+                origin=target_origin,
+                travel_category=t_cat,
+                dietary_preferences=list(draft.get("dietary_preferences") or []),
+                optimization_priority="cheapest" if float(target_budget) <= 10000 and t_cat == "domestic" else "best_value",
+                user_id=user_id,
+                user_name=user_name,
+                gender=gender,
+                db=db,
+            )
+        except Exception as exc:
+            logger.warning("Voice create_trip failed cleanly: %s", exc)
+            return await _response(
+                f"I ran into an issue planning {target_dest}: {exc}",
+                executed_action="trip_planning_error",
+            )
 
         feas = plan_res.get("feasibility") or {}
         if not plan_res.get("itinerary_generated"):
@@ -793,16 +853,23 @@ async def execute_voice_command_service(
                 "Please generate a trip first before modifying itinerary activities.",
                 executed_action="no_active_trip",
             )
-        day_num = intent_obj.get("day_number")
+        day_num = _safe_int(intent_obj.get("day_number"))
         if day_num or re.search(r"\b(change|regenerate|replace|swap)\b.*\bday\b", message.lower()):
             target_day = int(day_num or 2)
-            regen = await regenerate_day_service(
-                trip_id,
-                target_day,
-                notes=message,
-                user_id=user_id,
-                db=db,
-            )
+            try:
+                regen = await regenerate_day_service(
+                    trip_id,
+                    target_day,
+                    notes=message,
+                    user_id=user_id,
+                    db=db,
+                )
+            except Exception as exc:
+                logger.warning("Voice day regeneration failed cleanly: %s", exc)
+                return await _response(
+                    f"Could not update Day {target_day} right now: {exc}",
+                    executed_action="day_regeneration_error",
+                )
             return await _response(
                 f"I updated Day {target_day} of your itinerary and refreshed your map route.",
                 executed_action="day_regenerated",
@@ -811,15 +878,22 @@ async def execute_voice_command_service(
                 template_key="day_regen",
                 template_kwargs={"day": target_day},
             )
-        chat_res = await chat_with_guide_service(
-            message=message,
-            trip_id=trip_id,
-            destination=draft.get("destination"),
-            user_id=user_id,
-            user_name=user_name,
-            gender=gender,
-            db=db,
-        )
+        try:
+            chat_res = await chat_with_guide_service(
+                message=message,
+                trip_id=trip_id,
+                destination=draft.get("destination"),
+                user_id=user_id,
+                user_name=user_name,
+                gender=gender,
+                db=db,
+            )
+        except Exception as exc:
+            logger.warning("Voice modify_itinerary chat failed cleanly: %s", exc)
+            return await _response(
+                f"I could not update that itinerary item right now: {exc}",
+                executed_action="itinerary_modify_error",
+            )
         return await _response(
             str(chat_res.get("reply") or "I updated your itinerary and recalculated stops."),
             executed_action="itinerary_modified",
@@ -919,8 +993,15 @@ async def execute_voice_command_service(
         dest_s = loc
         if not dest_s:
             return await _response("Tell me which city to check transport fares to.", executed_action="awaiting_destination")
-        dt_s = date.fromisoformat(str(draft.get("start_date") or (date.today() + timedelta(days=7)).isoformat()))
-        fres = await search_fares(origin=orig_s, destination=dest_s, travel_date=dt_s, mode=intent_obj.get("mode") or "all", currency="INR")
+        dt_s = _safe_iso_date(draft.get("start_date"), date.today() + timedelta(days=7))
+        try:
+            fres = await search_fares(origin=orig_s, destination=dest_s, travel_date=dt_s, mode=intent_obj.get("mode") or "all", currency="INR")
+        except Exception as exc:
+            logger.warning("Voice fare_search failed cleanly: %s", exc)
+            return await _response(
+                f"I couldn't fetch live fares between {orig_s} and {dest_s} right now: {exc}",
+                executed_action="fares_unavailable",
+            )
         return await _response(
             f"Checked {intent_obj.get('mode') or 'all'} transport from {orig_s} to {dest_s}. Opening the fare comparison results.",
             executed_action="fares_searched",

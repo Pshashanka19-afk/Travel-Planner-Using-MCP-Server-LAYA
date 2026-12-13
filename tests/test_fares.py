@@ -286,3 +286,432 @@ def test_fares_search_endpoint_returns_502_on_provider_error(monkeypatch):
     )
     assert res.status_code == 502
     assert "Amadeus rejected credentials" in res.json()["detail"]
+
+
+def test_fares_use_duffel_provider(monkeypatch):
+    monkeypatch.setattr(
+        "laya.services.fares.get_provider_config",
+        lambda: type(
+            "C",
+            (),
+            {
+                "has_duffel": True,
+                "has_flight_fares": True,
+                "has_train_fares": False,
+                "duffel_api_key": "duffel_test_token",
+            },
+        )(),
+    )
+
+    async def fake_duffel(**_kwargs):
+        return [
+            {
+                "mode": "flights",
+                "fare": 3400.0,
+                "currency": "INR",
+                "provider": "Duffel (Sandbox)",
+                "offer_id": "off_123",
+                "journey": {
+                    "origin": "MAA",
+                    "destination": "BLR",
+                    "airline_code": "ZZ",
+                    "airline_name": "Duffel Airways",
+                    "flight_number": "ZZ 4541",
+                    "duration_minutes": 56,
+                },
+                "status": "estimated",
+            }
+        ]
+
+    monkeypatch.setattr("laya.services.fares.fetch_duffel_flight_fares", fake_duffel)
+    result = asyncio.run(
+        search_fares(
+            origin="Chennai",
+            destination="Bengaluru",
+            travel_date=date.today() + timedelta(days=3),
+            mode="flights",
+            currency="INR",
+        )
+    )
+    assert result["availability"]["flights"] == "estimated"
+    assert result["results"][0]["provider"] == "Duffel (Sandbox)"
+    assert result["results"][0]["offer_id"] == "off_123"
+
+
+def test_fetch_duffel_flight_fares_parses_offer_requests(monkeypatch):
+    from laya.services.providers.duffel import fetch_duffel_flight_fares
+
+    class DummyResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    seen_urls = []
+
+    class DummyClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            seen_urls.append(url)
+            return DummyResponse(
+                201,
+                {
+                    "data": {
+                        "offers": [
+                            {
+                                "id": "off_abc",
+                                "total_amount": "50.00",
+                                "total_currency": "INR",
+                                "owner": {"iata_code": "ZZ", "name": "Duffel Airways"},
+                                "slices": [
+                                    {
+                                        "duration": "PT1H15M",
+                                        "origin": {"iata_code": "MAA", "name": "Chennai Intl", "city_name": "Chennai", "iata_country_code": "IN"},
+                                        "destination": {"iata_code": "BLR", "name": "Bengaluru Intl", "city_name": "Bengaluru", "iata_country_code": "IN"},
+                                        "segments": [
+                                            {
+                                                "departing_at": "2026-12-20T09:00:00",
+                                                "arriving_at": "2026-12-20T10:15:00",
+                                                "origin_terminal": "2",
+                                                "destination_terminal": "1",
+                                                "marketing_carrier": {"iata_code": "ZZ", "name": "Duffel Airways"},
+                                                "marketing_carrier_flight_number": "101",
+                                                "origin": {"iata_code": "MAA", "name": "Chennai Intl", "city_name": "Chennai", "iata_country_code": "IN"},
+                                                "destination": {"iata_code": "BLR", "name": "Bengaluru Intl", "city_name": "Bengaluru", "iata_country_code": "IN"},
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            )
+
+    monkeypatch.setattr("laya.services.providers.duffel.httpx.AsyncClient", DummyClient)
+    offers = asyncio.run(
+        fetch_duffel_flight_fares(
+            api_key="duffel_test_fake",
+            origin="Chennai",
+            destination="Bengaluru",
+            travel_date=date(2026, 12, 20),
+            origin_iata="MAA",
+            destination_iata="BLR",
+            currency="INR",
+        )
+    )
+    assert len(offers) == 1
+    assert offers[0]["provider"] == "Duffel (Sandbox)"
+    assert offers[0]["status"] == "estimated"
+    assert offers[0]["fare"] == 50.0
+    assert offers[0]["journey"]["flight_number"] == "ZZ 101"
+    assert offers[0]["journey"]["duration_minutes"] == 75
+    assert any("/air/offer_requests" in u for u in seen_urls)
+
+
+def test_provider_config_accepts_duffle_env_alias(monkeypatch):
+    from laya.config import get_provider_config
+
+    monkeypatch.delenv("DUFFEL_API_KEY", raising=False)
+    monkeypatch.setenv("DUFFLE", "duffel_test_alias")
+    cfg = get_provider_config(reload_env=False)
+    assert cfg.has_duffel is True
+    assert cfg.has_flight_fares is True
+
+
+def test_fares_use_serpapi_provider(monkeypatch):
+    monkeypatch.setattr(
+        "laya.services.fares.get_provider_config",
+        lambda: type(
+            "C",
+            (),
+            {
+                "has_serpapi": True,
+                "has_duffel": True,
+                "has_flight_fares": True,
+                "has_train_fares": False,
+                "serpapi_key": "serp_test_key",
+            },
+        )(),
+    )
+
+    async def fake_serp(**_kwargs):
+        return [
+            {
+                "mode": "flights",
+                "fare": 4401.0,
+                "currency": "INR",
+                "provider": "Google Flights (SerpApi)",
+                "journey": {
+                    "origin": "MAA",
+                    "destination": "BLR",
+                    "airline_code": "6E",
+                    "airline_name": "IndiGo",
+                    "flight_number": "6E 6209",
+                    "duration_minutes": 65,
+                },
+                "status": "live",
+            }
+        ]
+
+    monkeypatch.setattr("laya.services.fares.fetch_serpapi_flight_fares", fake_serp)
+    result = asyncio.run(
+        search_fares(
+            origin="Chennai",
+            destination="Bengaluru",
+            travel_date=date.today() + timedelta(days=3),
+            mode="flights",
+            currency="INR",
+        )
+    )
+    assert result["availability"]["flights"] == "live"
+    assert result["results"][0]["provider"] == "Google Flights (SerpApi)"
+    assert result["results"][0]["journey"]["airline_name"] == "IndiGo"
+
+
+def test_fetch_serpapi_flight_fares_parses_google_flights(monkeypatch):
+    from laya.services.providers.serpapi_flights import fetch_serpapi_flight_fares
+
+    class DummyResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    seen_params = []
+
+    class DummyClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None, **kwargs):
+            seen_params.append((url, params))
+            return DummyResponse(
+                200,
+                {
+                    "search_metadata": {"google_flights_url": "https://www.google.com/travel/flights?sample=1"},
+                    "best_flights": [
+                        {
+                            "price": 4401,
+                            "total_duration": 65,
+                            "flights": [
+                                {
+                                    "departure_airport": {"name": "Chennai International Airport", "id": "MAA", "time": "2026-12-18 12:40"},
+                                    "arrival_airport": {"name": "Kempegowda International Airport", "id": "BLR", "time": "2026-12-18 13:45"},
+                                    "duration": 65,
+                                    "airline": "IndiGo",
+                                    "flight_number": "6E 6209",
+                                    "airplane": "Airbus A321neo",
+                                }
+                            ],
+                        }
+                    ],
+                    "other_flights": [],
+                },
+            )
+
+    monkeypatch.setattr("laya.services.providers.serpapi_flights.httpx.AsyncClient", DummyClient)
+    offers = asyncio.run(
+        fetch_serpapi_flight_fares(
+            api_key="serp_key_fake",
+            origin="Chennai",
+            destination="Bengaluru",
+            travel_date=date(2026, 12, 18),
+            origin_iata="MAA",
+            destination_iata="BLR",
+            currency="INR",
+        )
+    )
+    assert len(offers) == 1
+    assert offers[0]["provider"] == "Google Flights (SerpApi)"
+    assert offers[0]["status"] == "live"
+    assert offers[0]["fare"] == 4401.0
+    assert offers[0]["journey"]["airline_code"] == "6E"
+    assert offers[0]["journey"]["flight_number"] == "6E 6209"
+    assert offers[0]["journey"]["departure"] == "2026-12-18T12:40:00"
+    assert seen_params[0][1]["engine"] == "google_flights"
+
+
+def test_railcore_resolves_goa_to_madgaon_and_returns_empty_on_404(monkeypatch):
+    from laya.services.providers.railcore import search_railcore_fares
+
+    class DummyResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    station_queries = []
+    route_queries = []
+
+    class DummyAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None, headers=None):
+            if "/stations/search" in url:
+                station_queries.append(url)
+                if "Chennai" in url:
+                    return DummyResp(200, {"data": {"results": [{"station_code": "MAS", "name": "MGR CHENNAI CENTRAL", "is_major": True}]}})
+                return DummyResp(200, {"data": {"results": [{"station_code": "GOA", "name": "GOHAD ROAD HALT", "is_major": False}]}})
+            if "/routes/trains" in url:
+                route_queries.append(url)
+                return DummyResp(404, {"detail": "No direct trains found"})
+            return DummyResp(200, {"data": {}})
+
+    monkeypatch.setattr("laya.services.providers.railcore.httpx.AsyncClient", DummyAsyncClient)
+    offers = asyncio.run(
+        search_railcore_fares(
+            api_key="rk_live_test",
+            origin="Chennai",
+            destination="Goa",
+            travel_date=date.today() + timedelta(days=3),
+        )
+    )
+    assert offers == []
+    assert route_queries
+    assert "to=MAO" in route_queries[0]
+
+
+def test_fares_mode_all_keeps_flights_when_trains_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        "laya.services.fares.get_provider_config",
+        lambda: type(
+            "C",
+            (),
+            {
+                "has_flight_fares": True,
+                "has_serpapi": True,
+                "serpapi_key": "serp_key",
+                "has_duffel": False,
+                "duffel_api_key": None,
+                "amadeus_client_id": None,
+                "amadeus_client_secret": None,
+                "amadeus_base_url": None,
+                "has_train_fares": True,
+                "railcore_api_key": "rk_live_test",
+                "railcore_hmac_secret": None,
+            },
+        )(),
+    )
+
+    async def fake_flights(**_kwargs):
+        return [{"mode": "flights", "fare": 4200, "currency": "INR", "provider": "Google Flights (SerpApi)", "status": "live"}]
+
+    async def fake_trains_error(**_kwargs):
+        raise RailCoreError(404)
+
+    monkeypatch.setattr("laya.services.fares.fetch_serpapi_flight_fares", fake_flights)
+    monkeypatch.setattr("laya.services.fares.search_railcore_fares", fake_trains_error)
+    result = asyncio.run(
+        search_fares(
+            origin="Chennai",
+            destination="Goa",
+            travel_date=date.today() + timedelta(days=3),
+            mode="all",
+        )
+    )
+    assert result["availability"]["flights"] == "live"
+    assert result["availability"]["trains"] == "unavailable"
+    assert len(result["results"]) == 1
+    assert "RailCore" in result["messages"]["trains"]
+
+
+def test_railradar_station_resolution_and_schedule_offers(monkeypatch):
+    from laya.services.providers.railradar import search_railradar_fares
+
+    class DummyResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    seen = []
+
+    class DummyClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None, headers=None):
+            seen.append(url)
+            if "/v1/stations/search" in url:
+                return DummyResp(200, {"success": True, "data": [{"code": "MAS", "name": "MGR Chennai Central", "popularity": 199}]})
+            if "/v1/trains/between/MAS/SBC" in url:
+                return DummyResp(
+                    200,
+                    {
+                        "success": True,
+                        "data": {
+                            "from": {"code": "MAS", "name": "MGR Chennai Central"},
+                            "to": {"code": "SBC", "name": "KSR Bengaluru"},
+                            "trains": [
+                                {
+                                    "train": {"number": "20607", "name": "Chennai Central - Mysuru Vande Bharat Express", "type": "Vande Bharat Express"},
+                                    "from": {"code": "MAS", "name": "MGR Chennai Central", "departure": "05:50"},
+                                    "to": {"code": "SBC", "name": "KSR Bengaluru", "arrival": "10:00"},
+                                    "distance": 359,
+                                    "duration": 250,
+                                    "totalHaltsBetween": 1,
+                                }
+                            ],
+                        },
+                    },
+                )
+            return DummyResp(404, {})
+
+    monkeypatch.setattr("laya.services.providers.railradar.httpx.AsyncClient", DummyClient)
+    offers = asyncio.run(
+        search_railradar_fares(
+            api_key="rg_test_key",
+            origin="Chennai",
+            destination="SBC",
+            travel_date=date.today() + timedelta(days=4),
+        )
+    )
+    assert len(offers) == 1
+    assert offers[0]["provider"] == "RailRadar"
+    assert offers[0]["status"] == "live"
+    assert offers[0]["journey"]["train_number"] == "20607"
+    assert offers[0]["fare"] > 0

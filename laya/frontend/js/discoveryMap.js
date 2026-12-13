@@ -78,7 +78,7 @@
         <canvas id="dmap-canvas" class="dmap-canvas" width="900" height="440"></canvas>
         <div id="dmap-popup" class="dmap-popup" hidden></div>
       </div>
-      <p class="dmap-attribution">Map tiles © CARTO / © OpenStreetMap contributors · Drag to pan, scroll to zoom, click clusters to expand or any pin for details</p>
+      <p class="dmap-attribution">Map tiles © OpenStreetMap contributors · Drag to pan, scroll to zoom, click clusters to expand or any pin for details</p>
     `;
 
     const canvas = container.querySelector("#dmap-canvas");
@@ -214,18 +214,18 @@
       entry.img.onerror = () => {
         entry.failed = true;
       };
-      entry.img.src = `https://a.basemaps.cartocdn.com/dark_all/${z}/${x}/${y}.png`;
+      entry.img.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
       state.tileCache.set(key, entry);
       return entry;
     }
 
     function draw() {
       const { w, h } = resizeCanvas();
-      ctx.fillStyle = "#101C18";
+      ctx.fillStyle = "#141615";
       ctx.fillRect(0, 0, w, h);
 
       // Subtle architectural coordinate grid (visible immediately & when offline)
-      ctx.strokeStyle = "rgba(54, 169, 130, 0.10)";
+      ctx.strokeStyle = "rgba(198, 166, 107, 0.08)";
       ctx.lineWidth = 1;
       for (let gx = 0; gx < w; gx += 48) {
         ctx.beginPath();
@@ -357,7 +357,7 @@
 
           ctx.beginPath();
           ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
-          ctx.fillStyle = isSelected || isGem || routeIdx >= 0 ? "#C6A66B" : "#36A982";
+          ctx.fillStyle = isSelected || isGem || routeIdx >= 0 ? "#DEC088" : "#C6A66B";
           ctx.fill();
           ctx.lineWidth = 2;
           ctx.strokeStyle = "#101C18";
@@ -399,7 +399,7 @@
           ctx.fillStyle = "#20382F";
           ctx.fill();
           ctx.lineWidth = 2;
-          ctx.strokeStyle = "#36A982";
+          ctx.strokeStyle = "#C6A66B";
           ctx.stroke();
 
           ctx.fillStyle = "#F1F0E8";

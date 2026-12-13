@@ -22,10 +22,12 @@ def get_cloud_tts_provider_status() -> dict[str, Any]:
     azure_region = os.getenv("AZURE_SPEECH_REGION", "").strip()
     google_tts_key = os.getenv("GOOGLE_TTS_API_KEY", "").strip()
 
+    has_openai_audio = bool(oa.enabled and oa.api_key and not getattr(oa, "is_gemini", False))
+
     if azure_key and azure_region:
         tts_provider = "azure_neural_female"
         tts_configured = True
-    elif oa.enabled and oa.api_key:
+    elif has_openai_audio:
         tts_provider = "openai_tts_nova"
         tts_configured = True
     elif google_tts_key:
@@ -38,9 +40,10 @@ def get_cloud_tts_provider_status() -> dict[str, Any]:
     return {
         "cloud_tts_configured": tts_configured,
         "cloud_tts_provider": tts_provider,
-        "cloud_stt_configured": bool(oa.enabled and oa.api_key),
-        "cloud_stt_provider": "openai_whisper" if (oa.enabled and oa.api_key) else "browser_web_speech_only",
+        "cloud_stt_configured": has_openai_audio,
+        "cloud_stt_provider": "openai_whisper" if has_openai_audio else "browser_web_speech_only",
         "cloud_ai_configured": bool(oa.enabled and oa.api_key),
+        "cloud_ai_provider": "google_gemini" if getattr(oa, "is_gemini", False) else ("openai" if oa.enabled else "none"),
         "required_env_vars": [
             "OPENAI_API_KEY (Cloud Whisper STT, multilingual GPT NLU & female 'nova' TTS)",
             "AZURE_SPEECH_KEY + AZURE_SPEECH_REGION (Neural female voices across 50+ Indian/global languages)",

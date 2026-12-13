@@ -7,8 +7,11 @@ from typing import Any
 
 from laya.config import get_provider_config
 from laya.services.airports import resolve_airports_for_place
+from laya.services.providers.duffel import fetch_duffel_flight_fares
 from laya.services.providers.fares import build_flight_booking_link, fetch_amadeus_flight_fares
-from laya.services.providers.railcore import search_railcore_fares
+from laya.services.providers.serpapi_flights import fetch_serpapi_flight_fares
+from laya.services.providers.railcore import RailCoreError, search_railcore_fares
+from laya.services.providers.railradar import RailRadarError, search_railradar_fares
 
 
 def nearby_city(address: dict) -> str | None:
@@ -123,7 +126,59 @@ async def search_fares(
 
     for item in modes:
         if item == "flights":
-            if cfg.has_flight_fares:
+            if getattr(cfg, "has_serpapi", False):
+                offers = await fetch_serpapi_flight_fares(
+                    api_key=getattr(cfg, "serpapi_key", ""),
+                    origin=origin,
+                    destination=destination,
+                    travel_date=travel_date,
+                    origin_iata=selected_origin_iata,
+                    destination_iata=selected_dest_iata,
+                    currency=currency,
+                )
+                results.extend(offers)
+                if offers:
+                    availability[item] = offers[0]["status"]
+                    provider_status[item] = offers[0]["status"]
+                else:
+                    availability[item] = "unavailable"
+                    provider_status[item] = "no_results"
+                    route_label = (
+                        f"{selected_origin_iata} → {selected_dest_iata}"
+                        if selected_origin_iata and selected_dest_iata
+                        else f"{origin} → {destination}"
+                    )
+                    messages[item] = (
+                        f"No scheduled flights were returned by Google Flights (SerpApi) for {route_label} on {travel_date.isoformat()}. "
+                        "Try another nearby airport or a different travel date."
+                    )
+            elif getattr(cfg, "has_duffel", False):
+                offers = await fetch_duffel_flight_fares(
+                    api_key=getattr(cfg, "duffel_api_key", ""),
+                    origin=origin,
+                    destination=destination,
+                    travel_date=travel_date,
+                    origin_iata=selected_origin_iata,
+                    destination_iata=selected_dest_iata,
+                    currency=currency,
+                )
+                results.extend(offers)
+                if offers:
+                    availability[item] = offers[0]["status"]
+                    provider_status[item] = offers[0]["status"]
+                else:
+                    availability[item] = "unavailable"
+                    provider_status[item] = "no_results"
+                    route_label = (
+                        f"{selected_origin_iata} → {selected_dest_iata}"
+                        if selected_origin_iata and selected_dest_iata
+                        else f"{origin} → {destination}"
+                    )
+                    messages[item] = (
+                        f"No flight offers were returned by Duffel for {route_label} on {travel_date.isoformat()}. "
+                        "Try another nearby airport or a different travel date."
+                    )
+            elif cfg.has_flight_fares:
                 offers = await fetch_amadeus_flight_fares(
                     client_id=cfg.amadeus_client_id,
                     client_secret=cfg.amadeus_client_secret,
@@ -155,27 +210,53 @@ async def search_fares(
                 availability[item] = "unavailable"
                 provider_status[item] = "unconfigured"
                 messages[item] = (
-                    "Live flight API is not configured (AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET are empty in .env). "
-                    "Recommended provider: Amadeus Self-Service Flight Offers API (free test tier at developers.amadeus.com) or Duffel."
+                    "Live flight API is not configured (DUFFEL_API_KEY and AMADEUS credentials are empty in .env). "
+                    "Recommended provider: Duffel Flights API (free sandbox at duffel.com)."
                 )
         elif item == "trains":
-            if cfg.has_train_fares:
-                offers = await search_railcore_fares(
-                    api_key=cfg.railcore_api_key,
-                    origin=origin,
-                    destination=destination,
-                    travel_date=travel_date,
-                    signing_secret=getattr(cfg, "railcore_hmac_secret", ""),
-                )
-                results.extend(offers)
-                availability[item] = "live" if offers else "unavailable"
-                provider_status[item] = "live" if offers else "no_results"
-                if not offers:
-                    messages[item] = "No published train fares were returned for this route and date."
+            if getattr(cfg, "has_railradar", False):
+                try:
+                    offers = await search_railradar_fares(
+                        api_key=cfg.railradar_api_key,
+                        origin=origin,
+                        destination=destination,
+                        travel_date=travel_date,
+                    )
+                    results.extend(offers)
+                    availability[item] = "live" if offers else "unavailable"
+                    provider_status[item] = "live" if offers else "no_results"
+                    if not offers:
+                        messages[item] = "No direct trains were returned for this route and date."
+                except (ValueError, RailRadarError) as exc:
+                    if mode == "trains" and not getattr(cfg, "railcore_api_key", ""):
+                        raise
+                    availability[item] = "unavailable"
+                    provider_status[item] = "unavailable"
+                    messages[item] = str(exc)
+            elif cfg.has_train_fares:
+                try:
+                    offers = await search_railcore_fares(
+                        api_key=cfg.railcore_api_key,
+                        origin=origin,
+                        destination=destination,
+                        travel_date=travel_date,
+                        signing_secret=getattr(cfg, "railcore_hmac_secret", ""),
+                    )
+                    results.extend(offers)
+                    availability[item] = "live" if offers else "unavailable"
+                    provider_status[item] = "live" if offers else "no_results"
+                    if not offers:
+                        messages[item] = "No direct train fares were returned for this route and date."
+                except (ValueError, RailCoreError) as exc:
+                    if mode == "trains":
+                        raise
+                    availability[item] = "unavailable"
+                    provider_status[item] = "unavailable"
+                    messages[item] = str(exc)
             else:
                 availability[item] = "unavailable"
                 provider_status[item] = "unconfigured"
-                messages[item] = "Configure RAILCORE_API_KEY in .env for Indian train schedules and fare results."
+                messages[item] = "Configure RAILRADAR_API_KEY in .env for Indian train schedules and fare results."
         elif item == "hotels":
             from laya.services.hotel_search import search_hotels_service
 
@@ -294,14 +375,19 @@ async def search_fares(
         },
         "recommended_flight_providers": [
             {
-                "name": "Amadeus Self-Service Flight Offers API",
-                "env_vars": ["AMADEUS_CLIENT_ID", "AMADEUS_CLIENT_SECRET", "AMADEUS_BASE_URL"],
-                "note": "Already integrated in Laya; offers a free test tier at developers.amadeus.com.",
+                "name": "Google Flights (SerpApi)",
+                "env_vars": ["SERPAPI_KEY"],
+                "note": "Real live airline fares & schedules via SerpApi google_flights engine.",
             },
             {
                 "name": "Duffel Flights API",
-                "env_vars": [],
-                "note": "Alternative modern flight search & NDC aggregator.",
+                "env_vars": ["DUFFEL_API_KEY"],
+                "note": "Modern flight search & NDC aggregator integrated in Laya (free sandbox at duffel.com).",
+            },
+            {
+                "name": "Amadeus Self-Service Flight Offers API",
+                "env_vars": ["AMADEUS_CLIENT_ID", "AMADEUS_CLIENT_SECRET", "AMADEUS_BASE_URL"],
+                "note": "Legacy fallback if enterprise Amadeus credentials are configured.",
             },
         ],
         "results": results,
