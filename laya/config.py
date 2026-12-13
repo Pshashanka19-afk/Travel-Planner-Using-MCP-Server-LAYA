@@ -82,6 +82,7 @@ def load_environment(env_file: str | Path | None = None) -> Path | None:
                 project_root.parent / ".env",
                 Path.cwd() / ".env",
                 Path("/etc/secrets/.env"),
+                Path("/etc/secrets/env"),
             ]
         )
 
@@ -151,7 +152,7 @@ def get_database_config(
     if reload_env:
         load_environment(env_file=env_file)
 
-    uri = os.getenv("MONGODB_URI", "")
+    uri = (os.getenv("MONGODB_URI") or os.getenv("MONGO_URI") or "").strip()
     db_name = os.getenv("MONGODB_DATABASE", DEFAULT_DATABASE_NAME)
     timeout_raw = os.getenv(
         "MONGODB_SERVER_SELECTION_TIMEOUT_MS",
