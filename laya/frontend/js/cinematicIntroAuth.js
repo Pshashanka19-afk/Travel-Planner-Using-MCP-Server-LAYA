@@ -472,6 +472,10 @@
     let masterTl = null;
     let resizeHandler = null;
     let skipHandler = null;
+    let typingIdleTimer = 0;
+    let authInputHandler = null;
+    let authKeydownHandler = null;
+    let authFocusOutHandler = null;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x131615);
@@ -523,15 +527,85 @@
       disposed = true;
       cancelled = true;
       if (rafId) cancelAnimationFrame(rafId);
+      if (typingIdleTimer) {
+        window.clearTimeout(typingIdleTimer);
+        typingIdleTimer = 0;
+      }
       if (masterTl) masterTl.kill();
       if (resizeHandler) window.removeEventListener("resize", resizeHandler);
       if (skipBtn && skipHandler) skipBtn.removeEventListener("click", skipHandler);
+      if (authInputHandler) authScreen.removeEventListener("input", authInputHandler);
+      if (authKeydownHandler) authScreen.removeEventListener("keydown", authKeydownHandler);
+      if (authFocusOutHandler) authScreen.removeEventListener("focusout", authFocusOutHandler);
       disposables.forEach((item) => {
         if (item && typeof item.dispose === "function") item.dispose();
       });
       renderer.dispose();
       canvasWrap.innerHTML = "";
     };
+
+    // Strict privacy gesture: only detects *whether* typing activity is happening inside
+    // #auth-screen inputs (never reads .value, length, key names beyond non-typing control
+    // filters, or cursor position). Closes eyes while typing; smiles openly when idle.
+    const TYPING_IDLE_MS = 1100;
+    const IGNORED_KEYS = new Set([
+      "Tab",
+      "Shift",
+      "Control",
+      "Alt",
+      "Meta",
+      "Escape",
+      "CapsLock",
+      "Enter",
+    ]);
+
+    const setAuthTyping = (isTyping) => {
+      if (disposed || stageMode !== "auth") return;
+      if (typingIdleTimer) {
+        window.clearTimeout(typingIdleTimer);
+        typingIdleTimer = 0;
+      }
+      if (isTyping) {
+        charCtrl.setState(STATES.PRIVACY_IDLE);
+        typingIdleTimer = window.setTimeout(() => {
+          typingIdleTimer = 0;
+          if (!disposed && stageMode === "auth") {
+            charCtrl.setState(STATES.AUTH_SMILE);
+          }
+        }, TYPING_IDLE_MS);
+      } else {
+        charCtrl.setState(STATES.AUTH_SMILE);
+      }
+    };
+
+    authInputHandler = (event) => {
+      if (event.target && event.target.tagName === "INPUT") {
+        setAuthTyping(true);
+      }
+    };
+
+    authKeydownHandler = (event) => {
+      if (
+        event.target &&
+        event.target.tagName === "INPUT" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !IGNORED_KEYS.has(event.key)
+      ) {
+        setAuthTyping(true);
+      }
+    };
+
+    authFocusOutHandler = (event) => {
+      if (event.target && event.target.tagName === "INPUT") {
+        setAuthTyping(false);
+      }
+    };
+
+    authScreen.addEventListener("input", authInputHandler);
+    authScreen.addEventListener("keydown", authKeydownHandler);
+    authScreen.addEventListener("focusout", authFocusOutHandler);
 
     let windowRig = null;
     let stageMode = options.startAtAuth ? "auth" : "intro";
@@ -550,14 +624,14 @@
 
       if (instant || !gsapRef) {
         charRig.root.position.set(authCharacterX, 0, authCharacterZ);
-        charRig.root.rotation.y = 0.08;
+        charRig.root.rotation.y = 0;
         camState.x = isNarrow ? 0 : 0.1;
         camState.y = isNarrow ? 1.48 : 1.36;
         camState.z = isNarrow ? 5.6 : 4.25;
         camState.lookX = isNarrow ? 0 : 0.05;
         camState.lookY = isNarrow ? 1.12 : 1.22;
         camState.lookZ = 0.3;
-        charCtrl.setState(STATES.PRIVACY_IDLE);
+        charCtrl.setState(STATES.AUTH_SMILE);
         return;
       }
 
@@ -568,7 +642,7 @@
         ease: "power2.out",
       });
       gsapRef.to(charRig.root.rotation, {
-        y: 0.08,
+        y: 0,
         duration: 0.65,
         ease: "power2.out",
       });
@@ -582,12 +656,7 @@
         duration: 0.85,
         ease: "power2.inOut",
       });
-      charCtrl.setState(STATES.TURN_AWAY);
-      window.setTimeout(() => {
-        if (!disposed && stageMode === "auth") {
-          charCtrl.setState(STATES.PRIVACY_IDLE);
-        }
-      }, 420);
+      charCtrl.setState(STATES.AUTH_SMILE);
     };
 
     const startIntroSequence = (loadedItems) => {
@@ -735,23 +804,20 @@
         ease: "power2.inOut",
       }, 7.75);
 
-      // AUTH SCENE (9.2s+): TurnAway -> CloseEyes -> PrivacyIdle + Reveal left-side Auth Form
+      // AUTH SCENE (9.2s+): Settle into welcoming smile + Reveal left-side Auth Form
+      // (closes eyes whenever the user types; returns to smiling when idle)
       masterTl.call(() => {
-        charRig.root.rotation.y = 0.08;
-        charCtrl.setState(STATES.TURN_AWAY);
+        charRig.root.rotation.y = 0;
+        charCtrl.setState(STATES.AUTH_SMILE);
         updateStageStateUI("auth");
       }, null, 9.2);
 
       masterTl.call(() => {
         stageMode = "auth";
-        charCtrl.setState(STATES.CLOSE_EYES);
-      }, null, 9.55);
-
-      masterTl.call(() => {
-        if (!disposed && stageMode === "auth") {
-          charCtrl.setState(STATES.PRIVACY_IDLE);
+        if (!disposed) {
+          charCtrl.setState(STATES.AUTH_SMILE);
         }
-      }, null, 10.0);
+      }, null, 9.55);
     };
 
     Promise.all(DESTINATION_WINDOWS.map((item) => loadWindowTexture(THREE, item, disposables).then((tex) => ({ item, tex }))))
@@ -818,6 +884,10 @@
         return;
       }
       stageMode = "success";
+      if (typingIdleTimer) {
+        window.clearTimeout(typingIdleTimer);
+        typingIdleTimer = 0;
+      }
       charCtrl.setState(STATES.OPEN_EYES);
 
       window.setTimeout(() => {

@@ -20,6 +20,7 @@
     CLOSE_EYES: "CloseEyes",
     PRIVACY_IDLE: "PrivacyIdle",
     OPEN_EYES: "OpenEyes",
+    AUTH_SMILE: "AuthSmile",
     CHAT_IDLE: "ChatIdle",
   });
 
@@ -552,9 +553,11 @@
         leftKneeX: 0,
         rightKneeX: 0,
         leftShoulderX: 0.06,
+        leftShoulderY: 0,
         leftShoulderZ: 0.12,
         leftElbowX: -0.18,
         rightShoulderX: 0.06,
+        rightShoulderY: 0,
         rightShoulderZ: -0.12,
         rightElbowX: -0.18,
         eyelidAngle: -1.12,
@@ -611,9 +614,11 @@
         leftKneeX: 0,
         rightKneeX: 0,
         leftShoulderX: 0.05,
+        leftShoulderY: 0,
         leftShoulderZ: 0.13,
         leftElbowX: -0.18,
         rightShoulderX: 0.05,
+        rightShoulderY: 0,
         rightShoulderZ: -0.13,
         rightElbowX: -0.18,
         eyelidAngle: -1.12,
@@ -690,20 +695,41 @@
         }
         case STATES.CLOSE_EYES:
         case STATES.PRIVACY_IDLE: {
-          // Gently turned away from the left-side authentication form with both eyes closed
-          // and a peaceful, subtle smile. Completely independent of input/cursor state.
-          target.torsoYaw = 0.28 + Math.sin(t * 0.7) * 0.015;
-          target.headYaw = 0.58;
-          target.headPitch = 0.06 + breath * 0.012;
-          target.headRoll = -0.05;
+          // Covers both eyes with both hands while closing eyelids beneath and turning
+          // slightly away from the left-side authentication form with a peaceful smile.
+          target.torsoYaw = 0.16 + Math.sin(t * 0.7) * 0.015;
+          target.headYaw = 0.05;
+          target.headPitch = 0.05 + breath * 0.01;
+          target.headRoll = -0.025;
           target.eyelidAngle = 0.27;
-          target.smileScaleY = 1.18;
-          target.smileScaleX = 1.04;
+          target.smileScaleY = 1.24;
+          target.smileScaleX = 1.06;
           target.browOffsetY = -0.002;
-          target.leftShoulderX = 0.14;
-          target.rightShoulderX = 0.14;
-          target.leftElbowX = -0.34;
-          target.rightElbowX = -0.34;
+          target.leftShoulderX = -2.0;
+          target.leftShoulderY = 0.42;
+          target.leftShoulderZ = 0.24;
+          target.leftElbowX = -1.26;
+          target.rightShoulderX = -2.0;
+          target.rightShoulderY = -0.54;
+          target.rightShoulderZ = -0.1;
+          target.rightElbowX = -1.3;
+          break;
+        }
+        case STATES.AUTH_SMILE: {
+          // Relaxed, welcoming state on the auth screen when not actively typing:
+          // eyes open and blinking naturally, facing the viewer with a warm smile.
+          target.torsoYaw = Math.sin(t * 0.7) * 0.02;
+          target.headYaw = -0.05 + Math.sin(t * 0.8) * 0.025;
+          target.headPitch = -0.02 + breath * 0.01;
+          target.headRoll = 0.025;
+          target.eyelidAngle = -1.12;
+          target.smileScaleY = 1.55;
+          target.smileScaleX = 1.15;
+          target.browOffsetY = 0.009;
+          target.leftShoulderX = 0.08;
+          target.rightShoulderX = 0.08;
+          target.leftElbowX = -0.22;
+          target.rightElbowX = -0.22;
           break;
         }
         case STATES.CHAT_IDLE: {
@@ -746,9 +772,11 @@
       r.rightLeg.knee.rotation.x = p.rightKneeX;
 
       r.leftArm.shoulder.rotation.x = p.leftShoulderX;
+      r.leftArm.shoulder.rotation.y = p.leftShoulderY;
       r.leftArm.shoulder.rotation.z = p.leftShoulderZ;
       r.leftArm.elbow.rotation.x = p.leftElbowX;
       r.rightArm.shoulder.rotation.x = p.rightShoulderX;
+      r.rightArm.shoulder.rotation.y = p.rightShoulderY;
       r.rightArm.shoulder.rotation.z = p.rightShoulderZ;
       r.rightArm.elbow.rotation.x = p.rightElbowX;
 
