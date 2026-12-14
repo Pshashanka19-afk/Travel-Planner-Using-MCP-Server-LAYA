@@ -4186,59 +4186,203 @@
       }
     });
 
+    const renderPhotoLensResults = (box, res, previewUrl) => {
+      if (!box) return;
+      const ver = res.verified_identification || {};
+      const vs = res.visual_search || {};
+      const scene = res.inferred_scene || {};
+      const googlePlaces = res.google_places || [];
+      const webMatches = res.web_matches || [];
+      const suggestions = res.suggested_destinations || [];
+      const topLabel = vs.identified_place
+        ? [vs.identified_place, vs.region, vs.country].filter(Boolean).join(", ")
+        : (scene.label || "Visual Match");
+      const topPlanQuery = suggestions[0]?.plan_query || topLabel;
+
+      box.hidden = false;
+      box.innerHTML = `
+        <div class="lens-hero-card">
+          ${previewUrl ? `<img class="lens-thumb" src="${escapeHtml(previewUrl)}" alt="Uploaded travel photo" />` : ""}
+          <div class="lens-hero-body">
+            <span class="intel-status-badge ${vs.identified_place || googlePlaces.length ? "is-live" : "is-down"}">${escapeHtml(ver.confidence_label || "Visual Match")}</span>
+            <h3>${escapeHtml(topLabel)}</h3>
+            <p style="margin:4px 0 0;">${escapeHtml(vs.visual_description || ver.explanation || "")}</p>
+            <p class="muted-dark" style="margin:6px 0 0;font-size:0.84rem;"><strong>Theme:</strong> ${escapeHtml(scene.label || "")}${scene.recommended_travel_periods ? ` · <strong>Best Period:</strong> ${escapeHtml(scene.recommended_travel_periods)}` : ""}</p>
+            <div class="lens-hero-actions">
+              <button class="btn-orange-sm js-explore-photo-dest" type="button" data-loc="${escapeHtml(topLabel)}">Explore on Map →</button>
+              <button class="btn-outline-sm js-plan-photo-dest" type="button" data-place="${escapeHtml(topPlanQuery)}">✨ Plan Trip Here →</button>
+              ${vs.google_search_url ? `<a class="btn-outline-sm" href="${escapeHtml(vs.google_search_url)}" target="_blank" rel="noopener">Search on Google ↗</a>` : ""}
+              ${vs.google_maps_url ? `<a class="btn-outline-sm" href="${escapeHtml(vs.google_maps_url)}" target="_blank" rel="noopener">Google Maps ↗</a>` : ""}
+            </div>
+          </div>
+        </div>
+        ${
+          googlePlaces.length
+            ? `<h4 style="margin:10px 0 8px;">Matching Places Worldwide</h4>
+               <div class="gems-grid">
+                 ${googlePlaces
+                   .map(
+                     (gp) => `
+                   <article class="gem-card" style="padding:12px;">
+                     <h4>${escapeHtml(gp.name)}</h4>
+                     <p class="muted-dark" style="font-size:0.82rem;">${escapeHtml(gp.address || gp.category || "")}${gp.rating ? ` · ★ ${escapeHtml(String(gp.rating))}${gp.reviews ? ` (${escapeHtml(String(gp.reviews))})` : ""}` : ""}</p>
+                     <div class="lens-hero-actions">
+                       <button class="btn-orange-sm js-explore-photo-dest" type="button" data-loc="${escapeHtml(gp.plan_query || gp.name)}">Explore →</button>
+                       <button class="btn-outline-sm js-plan-photo-dest" type="button" data-place="${escapeHtml(gp.plan_query || gp.name)}">✨ Plan Trip</button>
+                       ${gp.maps_url ? `<a class="btn-outline-sm" href="${escapeHtml(gp.maps_url)}" target="_blank" rel="noopener">Maps ↗</a>` : ""}
+                     </div>
+                   </article>`
+                   )
+                   .join("")}
+               </div>`
+            : ""
+        }
+        ${
+          suggestions.length
+            ? `<h4 style="margin:12px 0 8px;">Destinations &amp; Similar Places</h4>
+               <div class="gems-grid">
+                 ${suggestions
+                   .map(
+                     (d) => `
+                   <article class="gem-card" style="padding:12px;">
+                     <h4>${escapeHtml(d.name)}${d.country ? `, ${escapeHtml(d.country)}` : ""}</h4>
+                     <p class="muted-dark" style="font-size:0.82rem;">${escapeHtml(d.why_it_matches || (scene.related_experiences || []).join(" · "))}</p>
+                     <div class="lens-hero-actions">
+                       <button class="btn-orange-sm js-plan-photo-dest" type="button" data-place="${escapeHtml(d.plan_query)}">✨ Plan Trip Here →</button>
+                       <button class="btn-outline-sm js-explore-photo-dest" type="button" data-loc="${escapeHtml(`${d.name}${d.country ? `, ${d.country}` : ""}`)}">Explore →</button>
+                     </div>
+                   </article>`
+                   )
+                   .join("")}
+               </div>`
+            : ""
+        }
+        ${
+          webMatches.length
+            ? `<h4 style="margin:12px 0 8px;">Google Web Matches</h4>
+               <div class="lens-web-list">
+                 ${webMatches
+                   .map(
+                     (w) => `
+                   <a class="lens-web-item" href="${escapeHtml(w.link)}" target="_blank" rel="noopener">
+                     <strong>${escapeHtml(w.title)} ↗</strong>
+                     ${w.source ? `<small>${escapeHtml(w.source)}</small>` : ""}
+                     ${w.snippet ? `<small>${escapeHtml(w.snippet)}</small>` : ""}
+                   </a>`
+                   )
+                   .join("")}
+               </div>`
+            : ""
+        }
+      `;
+    };
+
+    const preparePhotoDataUrl = (file) =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Could not read selected image."));
+        reader.onload = () => {
+          const rawUrl = String(reader.result || "");
+          if (file.size <= 650000) {
+            resolve(rawUrl);
+            return;
+          }
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 1024;
+            const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+            if (scale >= 1 && file.size <= 1400000) {
+              resolve(rawUrl);
+              return;
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(64, Math.round(img.width * scale));
+            canvas.height = Math.max(64, Math.round(img.height * scale));
+            const ctx = canvas.getContext("2d");
+            if (!ctx) {
+              resolve(rawUrl);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL("image/jpeg", 0.86));
+          };
+          img.onerror = () => resolve(rawUrl);
+          img.src = rawUrl;
+        };
+        reader.readAsDataURL(file);
+      });
+
+    const runPhotoLensSearch = async (file, box, notes = "") => {
+      if (!file || !box) return;
+      box.hidden = false;
+      box.innerHTML = `<div class="loading-card">Searching places worldwide from your photo (Visual Lens + Google Search)...</div>`;
+      try {
+        const dataUrl = await preparePhotoDataUrl(file);
+        const res = await API.analyzePhoto({
+          image_base64: dataUrl,
+          filename: file.name,
+          user_notes: notes || null,
+        });
+        renderPhotoLensResults(box, res, dataUrl);
+      } catch (err) {
+        box.innerHTML = `<div class="empty-card">${escapeHtml(err.message)}</div>`;
+      }
+    };
+
+    const handlePhotoResultClick = (e) => {
+      const planBtn = e.target.closest(".js-plan-photo-dest[data-place]");
+      if (planBtn && placeInput) {
+        state.selectedGeo = null;
+        placeInput.value = planBtn.dataset.place || "";
+        state.placeQuery = placeInput.value.trim();
+        setPage("guide");
+        setGuideStep("details");
+        return;
+      }
+      const exploreBtn = e.target.closest(".js-explore-photo-dest[data-loc]");
+      if (exploreBtn) {
+        const loc = exploreBtn.dataset.loc || "";
+        const discInput = $("discover-location");
+        if (discInput && loc) {
+          discInput.value = loc;
+          setPage("discover");
+          $("discover-search-form")?.requestSubmit();
+        }
+      }
+    };
+
     $("photo-discover-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const fileInput = $("photo-discover-file");
-      const file = fileInput?.files?.[0];
+      const file = $("photo-discover-file")?.files?.[0];
       const box = $("photo-discover-results");
-      if (!file || !box) return;
-      const reader = new FileReader();
-      reader.onload = async () => {
-        box.innerHTML = `<div class="loading-card">Analyzing photo cues &amp; checking EXIF GPS metadata...</div>`;
-        try {
-          const res = await API.analyzePhoto({
-            image_base64: String(reader.result || ""),
-            filename: file.name,
-            user_notes: $("photo-discover-notes")?.value?.trim() || null,
-          });
-          const ver = res.verified_identification || {};
-          const scene = res.inferred_scene || {};
-          const suggestions = res.suggested_destinations || [];
-          box.innerHTML = `
-            <div class="fare-status-banner" style="margin-bottom:12px;">
-              <span class="intel-status-badge ${ver.is_verified_location ? "is-live" : "is-down"}">${escapeHtml(ver.confidence_label || "Visual Guess Only")}</span>
-              <p style="margin:6px 0 0;">${escapeHtml(ver.explanation || "")}</p>
-            </div>
-            <p><strong>Visual Theme:</strong> ${escapeHtml(scene.label)} · <strong>Best Period:</strong> ${escapeHtml(scene.recommended_travel_periods || "")}</p>
-            <div class="gems-grid">
-              ${suggestions
-                .map(
-                  (d) => `
-                <article class="gem-card" style="padding:12px;">
-                  <h4>${escapeHtml(d.name)}, ${escapeHtml(d.country)}</h4>
-                  <p class="muted-dark" style="font-size:0.82rem;">${escapeHtml((scene.related_experiences || []).join(" · "))}</p>
-                  <button class="btn-orange-sm js-plan-photo-dest" type="button" data-place="${escapeHtml(d.plan_query)}">✨ Plan Trip Here →</button>
-                </article>`
-                )
-                .join("")}
-            </div>
-          `;
-        } catch (err) {
-          box.innerHTML = `<div class="empty-card">${escapeHtml(err.message)}</div>`;
-        }
-      };
-      reader.readAsDataURL(file);
+      const notes = $("photo-discover-notes")?.value?.trim() || "";
+      runPhotoLensSearch(file, box, notes);
     });
 
-    $("photo-discover-results")?.addEventListener("click", (e) => {
-      const btn = e.target.closest(".js-plan-photo-dest[data-place]");
-      if (!btn || !placeInput) return;
-      state.selectedGeo = null;
-      placeInput.value = btn.dataset.place || "";
-      state.placeQuery = placeInput.value.trim();
-      setPage("guide");
-      setGuideStep("details");
+    $("photo-discover-file")?.addEventListener("change", () => {
+      const file = $("photo-discover-file")?.files?.[0];
+      const box = $("photo-discover-results");
+      const notes = $("photo-discover-notes")?.value?.trim() || "";
+      if (file) runPhotoLensSearch(file, box, notes);
     });
+
+    $("step1-lens-btn")?.addEventListener("click", () => $("step1-lens-file")?.click());
+    $("step1-lens-file")?.addEventListener("change", () => {
+      const file = $("step1-lens-file")?.files?.[0];
+      const notes = $("place-blank-input")?.value?.trim() || "";
+      if (file) runPhotoLensSearch(file, $("step1-photo-results"), notes);
+    });
+
+    $("discover-lens-btn")?.addEventListener("click", () => $("discover-lens-file")?.click());
+    $("discover-lens-file")?.addEventListener("change", () => {
+      const file = $("discover-lens-file")?.files?.[0];
+      const notes = $("discover-ai-question")?.value?.trim() || $("discover-location")?.value?.trim() || "";
+      if (file) runPhotoLensSearch(file, $("discover-photo-results"), notes);
+    });
+
+    $("photo-discover-results")?.addEventListener("click", handlePhotoResultClick);
+    $("step1-photo-results")?.addEventListener("click", handlePhotoResultClick);
+    $("discover-photo-results")?.addEventListener("click", handlePhotoResultClick);
 
     $("guide-budget-optimizer")?.addEventListener("submit", async (e) => {
       if (e.target.id !== "budget-expense-form") return;
@@ -4443,7 +4587,100 @@
       `;
     };
 
+    const FARE_MODE_UI = {
+      all: {
+        needsOrigin: true,
+        showAirports: true,
+        originLabel: "From (Origin)",
+        originPlaceholder: "e.g., Bengaluru or Chennai",
+        destLabel: "To (Destination)",
+        destPlaceholder: "e.g., Goa, Mumbai, Delhi",
+        dateLabel: "Travel Date",
+        cta: "SEARCH FARES →",
+      },
+      flights: {
+        needsOrigin: true,
+        showAirports: true,
+        originLabel: "From (City or Airport)",
+        originPlaceholder: "e.g., Kochi or COK",
+        destLabel: "To (City or Airport)",
+        destPlaceholder: "e.g., Mumbai or BOM",
+        dateLabel: "Departure Date",
+        cta: "SEARCH FLIGHTS →",
+      },
+      trains: {
+        needsOrigin: true,
+        showAirports: false,
+        originLabel: "From (Station or City)",
+        originPlaceholder: "e.g., Chennai or MAS",
+        destLabel: "To (Station or City)",
+        destPlaceholder: "e.g., Delhi, Goa, Kochi",
+        dateLabel: "Journey Date",
+        cta: "SEARCH TRAINS →",
+      },
+      buses: {
+        needsOrigin: true,
+        showAirports: false,
+        originLabel: "From (City)",
+        originPlaceholder: "e.g., Bengaluru",
+        destLabel: "To (City)",
+        destPlaceholder: "e.g., Goa, Mysore, Pondicherry",
+        dateLabel: "Journey Date",
+        cta: "SEARCH BUSES →",
+      },
+      hotels: {
+        needsOrigin: false,
+        showAirports: false,
+        destLabel: "Destination (City or Area)",
+        destPlaceholder: "e.g., Goa, Munnar, Jaipur, Paris",
+        dateLabel: "Check-in Date",
+        cta: "SEARCH HOTELS →",
+      },
+      car_rentals: {
+        needsOrigin: false,
+        showAirports: false,
+        destLabel: "Pickup City or Airport",
+        destPlaceholder: "e.g., Bengaluru, Goa, COK",
+        dateLabel: "Pickup Date",
+        cta: "FIND CAR RENTALS →",
+      },
+    };
+
+    const syncFareFormFields = () => {
+      const mode = $("fare-mode")?.value || "all";
+      const cfg = FARE_MODE_UI[mode] || FARE_MODE_UI.all;
+      const originGroup = $("fare-origin-group");
+      const originInput = $("fare-origin");
+      const originLabel = $("fare-origin-label");
+      const destInput = $("fare-destination");
+      const destLabel = $("fare-dest-label");
+      const dateLabel = $("fare-date-label");
+      const locBtn = $("fare-current-location");
+      const searchBtn = $("fare-search-button");
+
+      if (originGroup) originGroup.hidden = !cfg.needsOrigin;
+      if (originInput) {
+        originInput.required = cfg.needsOrigin;
+        if (cfg.originPlaceholder) originInput.placeholder = cfg.originPlaceholder;
+      }
+      if (originLabel && cfg.originLabel) originLabel.textContent = cfg.originLabel;
+      if (destLabel && cfg.destLabel) destLabel.textContent = cfg.destLabel;
+      if (destInput && cfg.destPlaceholder) destInput.placeholder = cfg.destPlaceholder;
+      if (dateLabel && cfg.dateLabel) dateLabel.textContent = cfg.dateLabel;
+      if (locBtn) locBtn.hidden = !cfg.needsOrigin;
+      if (searchBtn && !searchBtn.disabled) searchBtn.textContent = cfg.cta;
+
+      if (!cfg.showAirports) {
+        const origBox = $("fare-origin-airports");
+        const destBox = $("fare-dest-airports");
+        if (origBox) { origBox.hidden = true; origBox.innerHTML = ""; }
+        if (destBox) { destBox.hidden = true; destBox.innerHTML = ""; }
+      }
+    };
+
     const refreshAirportChoices = async (which, query) => {
+      const mode = $("fare-mode")?.value || "all";
+      if (!FARE_MODE_UI[mode]?.showAirports) return;
       const q = (query || "").trim();
       const targetId = which === "origin" ? "fare-origin-airports" : "fare-dest-airports";
       const selectedKey = which === "origin" ? "selectedOriginAirport" : "selectedDestAirport";
@@ -4460,6 +4697,16 @@
         // Silent during typing; full error shown on submit
       }
     };
+
+    $("fare-mode")?.addEventListener("change", () => {
+      syncFareFormFields();
+      const mode = $("fare-mode")?.value || "all";
+      if (FARE_MODE_UI[mode]?.showAirports) {
+        refreshAirportChoices("origin", $("fare-origin")?.value);
+        refreshAirportChoices("destination", $("fare-destination")?.value);
+      }
+    });
+    syncFareFormFields();
 
     $("fare-origin")?.addEventListener("change", () => {
       state.selectedOriginAirport = null;
@@ -4506,34 +4753,35 @@
 
     $("fare-search-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const origin = $("fare-origin").value.trim();
+      const mode = $("fare-mode").value;
+      const modeCfg = FARE_MODE_UI[mode] || FARE_MODE_UI.all;
+      const origin = modeCfg.needsOrigin ? $("fare-origin").value.trim() : "";
       const destination = $("fare-destination").value.trim();
       const travelDate = $("fare-date").value;
-      const mode = $("fare-mode").value;
       const currency = ($("fare-currency")?.value || "INR").toUpperCase();
 
-      if (!origin) { $("fare-origin").focus(); return; }
+      if (modeCfg.needsOrigin && !origin) { $("fare-origin").focus(); return; }
       if (!destination) { $("fare-destination").focus(); return; }
       if (!travelDate) { $("fare-date").focus(); return; }
 
       const results = $("fare-results");
       const button = $("fare-search-button");
       button.disabled = true;
-      button.textContent = "SEARCHING FARES...";
-      results.innerHTML = `<div class="loading-card">Resolving nearby airports &amp; querying configured fare providers...</div>`;
+      button.textContent = "SEARCHING...";
+      results.innerHTML = `<div class="loading-card">${modeCfg.needsOrigin ? "Checking live transport options..." : "Searching available options at your destination..."}</div>`;
       try {
         const data = await API.searchFares({
           origin,
           destination,
           travel_date: travelDate,
           mode,
-          origin_airport: state.selectedOriginAirport || null,
-          destination_airport: state.selectedDestAirport || null,
+          origin_airport: modeCfg.showAirports ? (state.selectedOriginAirport || null) : null,
+          destination_airport: modeCfg.showAirports ? (state.selectedDestAirport || null) : null,
           currency,
         });
 
-        if (data.resolved_airports?.origin) renderAirportPicker("fare-origin-airports", data.resolved_airports.origin, "origin");
-        if (data.resolved_airports?.destination) renderAirportPicker("fare-dest-airports", data.resolved_airports.destination, "destination");
+        if (modeCfg.showAirports && data.resolved_airports?.origin) renderAirportPicker("fare-origin-airports", data.resolved_airports.origin, "origin");
+        if (modeCfg.showAirports && data.resolved_airports?.destination) renderAirportPicker("fare-dest-airports", data.resolved_airports.destination, "destination");
 
         const cards = (data.results || []).map((fare) => {
           const journey = fare.journey || {};
@@ -4680,7 +4928,7 @@
                     <button id="fare-retry-btn" class="btn-outline-sm" type="button">↻ Retry Search</button>
                     <a class="btn-orange-sm" href="${escapeHtml(data.car_rental_info.lookup_url)}" target="_blank" rel="noopener">Find Rental Agencies at ${escapeHtml(data.car_rental_info.pickup_hub)} ↗</a>
                   </div>`
-                : `<p><strong>Recommended Setup:</strong> Add <code>AMADEUS_CLIENT_ID</code> and <code>AMADEUS_CLIENT_SECRET</code> in <code>.env</code> (Amadeus Self-Service API offers a free test tier), or integrate Duffel.</p>
+                : `<p><strong>Recommended Setup:</strong> Add <code>SERPAPI_KEY</code> or <code>DUFFEL_API_KEY</code> in your environment variables (or Render Dashboard → Environment).</p>
                   <div class="fare-status-actions">
                     <button id="fare-retry-btn" class="btn-outline-sm" type="button">↻ Retry Search</button>
                     ${data.external_flight_lookup_url ? `<a class="btn-orange-sm" href="${escapeHtml(data.external_flight_lookup_url)}" target="_blank" rel="noopener">Check Live Flights on Google Flights ↗</a>` : ""}
@@ -4688,13 +4936,19 @@
             }
           </div>`;
         } else {
+          const externalBtn =
+            data.mode === "trains"
+              ? `<a class="btn-orange-sm" href="https://www.irctc.co.in/nget/train-search" target="_blank" rel="noopener">Search Trains on IRCTC ↗</a>`
+              : data.external_flight_lookup_url
+                ? `<a class="btn-orange-sm" href="${escapeHtml(data.external_flight_lookup_url)}" target="_blank" rel="noopener">Search on Google Flights ↗</a>`
+                : "";
           statusBanner = `
           <div class="fare-status-banner">
             <h3>No Live Fares Returned</h3>
             <p>${escapeHtml(data.comparison?.explanation || "No fares were found for this route and date.")}</p>
             <div class="fare-status-actions">
               <button id="fare-retry-btn" class="btn-outline-sm" type="button">↻ Retry Search</button>
-              ${data.external_flight_lookup_url ? `<a class="btn-orange-sm" href="${escapeHtml(data.external_flight_lookup_url)}" target="_blank" rel="noopener">Search on Google Flights ↗</a>` : ""}
+              ${externalBtn}
             </div>
           </div>`;
         }
@@ -4720,7 +4974,7 @@
       }
       finally {
         button.disabled = false;
-        button.textContent = "SEARCH FARES →";
+        syncFareFormFields();
       }
     });
     const fareDate = $("fare-date");

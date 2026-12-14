@@ -6,7 +6,7 @@ from typing import Any, Literal
 from datetime import date, datetime
 import re
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class BuildItineraryRequest(BaseModel):
@@ -161,15 +161,21 @@ class HealthResponse(BaseModel):
 
 
 class FareSearchRequest(BaseModel):
-    """Validated one-way fare search; coordinates are never retained."""
+    """Validated fare search; destination-only modes (hotels, car_rentals) do not require origin."""
     model_config = ConfigDict(extra="forbid")
-    origin: str = Field(..., min_length=2, max_length=200)
+    origin: str = Field(default="", max_length=200)
     destination: str = Field(..., min_length=2, max_length=200)
     travel_date: date
     mode: Literal["flights", "buses", "trains", "hotels", "car_rentals", "all"] = "all"
     origin_airport: str | None = Field(default=None, min_length=3, max_length=3)
     destination_airport: str | None = Field(default=None, min_length=3, max_length=3)
     currency: str = Field(default="INR", min_length=3, max_length=10)
+
+    @model_validator(mode="after")
+    def validate_origin_for_mode(self) -> "FareSearchRequest":
+        if self.mode not in ("hotels", "car_rentals") and len(self.origin.strip()) < 2:
+            raise ValueError("Origin must be at least 2 characters for flights, trains, or buses.")
+        return self
 
     @field_validator("travel_date", mode="before")
     @classmethod

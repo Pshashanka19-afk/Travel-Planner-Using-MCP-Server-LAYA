@@ -10,7 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&display=swap" rel="stylesheet" />
   <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" crossorigin="anonymous" />
   <link rel="stylesheet" href="/static/styles.css?v=20261214-calm-v5" />
-  <link rel="stylesheet" href="/static/styles-editorial.css?v=20261214-calm-v5" />
+  <link rel="stylesheet" href="/static/styles-editorial.css?v=20261214-calm-v14" />
 </head>
 <body>
   <!-- Interactive 3D Travel Universe Intro Overlay (accessible via Preview/Replay 3D Worlds) -->
@@ -343,25 +343,11 @@
           </p>
 
           <form id="fare-search-form" class="fare-form-grid">
-            <div class="field-group">
-              <label for="fare-origin">Origin</label>
-              <input id="fare-origin" maxlength="200" placeholder="e.g., Bengaluru or BLR" required />
-              <div id="fare-origin-airports" class="fare-airport-picker" hidden></div>
-            </div>
-            <div class="field-group">
-              <label for="fare-destination">Destination</label>
-              <input id="fare-destination" maxlength="200" required placeholder="e.g., Sikkim, Goa, Paris" />
-              <div id="fare-dest-airports" class="fare-airport-picker" hidden></div>
-            </div>
-            <div class="field-group">
-              <label for="fare-date">Travel date</label>
-              <input id="fare-date" type="date" required />
-            </div>
-            <div class="field-group">
-              <label for="fare-mode">Transport &amp; Currency</label>
+            <div id="fare-mode-group" class="field-group">
+              <label for="fare-mode">Search Type &amp; Currency</label>
               <div class="fare-mode-currency-row">
-                <select id="fare-mode" aria-label="Transport mode">
-                  <option value="all">All modes (Flights, Trains, Buses)</option>
+                <select id="fare-mode" aria-label="Transport or booking type">
+                  <option value="all" selected>All modes (Flights, Trains, Buses)</option>
                   <option value="flights">Flights</option>
                   <option value="trains">Trains</option>
                   <option value="buses">Buses</option>
@@ -375,6 +361,20 @@
                   <option value="GBP">GBP (£)</option>
                 </select>
               </div>
+            </div>
+            <div id="fare-date-group" class="field-group">
+              <label id="fare-date-label" for="fare-date">Travel Date</label>
+              <input id="fare-date" type="date" required />
+            </div>
+            <div id="fare-origin-group" class="field-group">
+              <label id="fare-origin-label" for="fare-origin">From (Origin)</label>
+              <input id="fare-origin" maxlength="200" placeholder="e.g., Bengaluru or BLR" required />
+              <div id="fare-origin-airports" class="fare-airport-picker" hidden></div>
+            </div>
+            <div id="fare-destination-group" class="field-group">
+              <label id="fare-dest-label" for="fare-destination">To (Destination)</label>
+              <input id="fare-destination" maxlength="200" required placeholder="e.g., Sikkim, Goa, Paris" />
+              <div id="fare-dest-airports" class="fare-airport-picker" hidden></div>
             </div>
             <div class="fare-submit-wrap">
               <button id="fare-search-button" class="btn-search-cta" type="submit">SEARCH FARES →</button>
@@ -423,8 +423,22 @@
 
               <div class="wizard-actions-row">
                 <span id="place-char-count" class="char-counter">0 / 4000 chars</span>
-                <button id="step-place-next-btn" class="btn-search-cta" type="submit">Continue →</button>
+                <div class="wizard-action-buttons">
+                  <input id="step1-lens-file" type="file" accept="image/jpeg,image/png,image/webp" hidden />
+                  <button id="step1-lens-btn" class="lens-icon-btn" type="button" title="Search destination by photo (Google Lens style)" aria-label="Search destination by uploading a photo">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+                      <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+                      <path d="M4 16v2a2 2 0 0 0 2 2h2" />
+                      <circle cx="12" cy="12" r="3" />
+                      <circle cx="18" cy="18" r="1.5" fill="currentColor" stroke="none" />
+                    </svg>
+                    <span>Search by Photo</span>
+                  </button>
+                  <button id="step-place-next-btn" class="btn-search-cta" type="submit">Continue →</button>
+                </div>
               </div>
+              <div id="step1-photo-results" class="lens-results-wrap" aria-live="polite" hidden></div>
             </form>
 
             <div class="vibe-strip wizard-vibes">
@@ -898,8 +912,20 @@
 
           <form id="discover-ask-form" class="discover-ask-bar">
             <input id="discover-ai-question" type="text" maxlength="400" placeholder="Ask Laya AI over real retrieved data (e.g., 'Find every waterfall around this location' or 'Find mountain trekking locations within 50 km')" />
+            <input id="discover-lens-file" type="file" accept="image/jpeg,image/png,image/webp" hidden />
+            <button id="discover-lens-btn" class="lens-icon-btn" type="button" title="Search all places worldwide from a photo" aria-label="Upload photo to search places like Google Lens">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+                <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+                <path d="M4 16v2a2 2 0 0 0 2 2h2" />
+                <circle cx="12" cy="12" r="3" />
+                <circle cx="18" cy="18" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
+              <span>Photo Search</span>
+            </button>
             <button id="discover-ask-btn" class="btn-orange-sm" type="submit">Ask AI Explorer →</button>
           </form>
+          <div id="discover-photo-results" class="lens-results-wrap" aria-live="polite" hidden></div>
           <div class="discover-quick-cities" style="margin-top:8px;">
             <span class="vibe-label">Ask AI:</span>
             <button class="vibe-chip js-discover-ask-chip" type="button" data-q="Find every waterfall around this location.">Waterfalls around here</button>
@@ -966,13 +992,22 @@
         </div>
 
         <div class="panel-card" style="margin-top:18px;">
-          <span class="section-eyebrow">AI PHOTO DESTINATION DISCOVERY</span>
-          <h2>Discover Destinations From an Inspiration Photo</h2>
-          <p class="muted-dark">Upload any travel photo (JPEG, PNG, or WEBP). Laya clearly distinguishes visual-style guesses from verified GPS location data.</p>
+          <span class="section-eyebrow">GOOGLE-STYLE VISUAL PLACE SEARCH</span>
+          <h2>Discover Destinations From Any Photo</h2>
+          <p class="muted-dark">Upload any travel photo (JPEG, PNG, or WEBP). Laya visually recognizes landmarks and scenes like Google Lens and searches matching places worldwide.</p>
           <form id="photo-discover-form" class="packing-add-form" style="margin-top:12px;">
             <input id="photo-discover-file" type="file" accept="image/jpeg,image/png,image/webp" required />
-            <input id="photo-discover-notes" type="text" placeholder="Optional visual cue (e.g., snow mountains, old fort, turquoise beach)" style="flex:1 1 240px;" />
-            <button id="photo-discover-btn" class="btn-orange-sm" type="submit">✨ Analyze Photo →</button>
+            <input id="photo-discover-notes" type="text" placeholder="Optional hint (e.g., sunrise fort, coastal lighthouse, Japan alley)" style="flex:1 1 240px;" />
+            <button id="photo-discover-btn" class="btn-orange-sm lens-submit-btn" type="submit">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+                <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+                <path d="M4 16v2a2 2 0 0 0 2 2h2" />
+                <circle cx="12" cy="12" r="3" />
+                <circle cx="18" cy="18" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
+              <span>Search Places From Photo →</span>
+            </button>
           </form>
           <div id="photo-discover-results" style="margin-top:14px;" aria-live="polite"></div>
         </div>
@@ -1088,6 +1123,6 @@
   <script src="/static/js/discoveryMap.js?v=20261214-calm-v5"></script>
   <script src="/static/js/editorialMotion.js?v=20261208-dark-nature-v1"></script>
   <script src="/static/js/api.js?v=20261213-laya-v3"></script>
-  <script src="/static/js/app.js?v=20261214-calm-v11"></script>
+  <script src="/static/js/app.js?v=20261215-calm-v15"></script>
 </body>
 </html>

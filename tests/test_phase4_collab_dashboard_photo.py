@@ -191,6 +191,75 @@ def test_photo_destination_discovery_separates_guesses_from_verified(client: Tes
     assert bad.status_code == 422
 
 
+def test_photo_lens_vision_and_google_global_search(client: TestClient, monkeypatch) -> None:
+    png_b64 = _make_minimal_png(64, 64)
+
+    async def fake_vision(**_kwargs):
+        return {
+            "identified_place": "Eiffel Tower",
+            "country": "France",
+            "region": "Paris",
+            "confidence": "exact_match",
+            "visual_description": "Wrought-iron lattice tower rising above Champ de Mars in Paris.",
+            "search_query": "Eiffel Tower Paris France",
+            "scene_type": "vibrant_city_twilight",
+            "scene_label": "Iconic Paris Landmarks & Promenade",
+            "best_periods": "April–June & September–October",
+            "experiences": ["Summit observation deck", "Seine river cruise"],
+            "matching_places": [
+                {
+                    "name": "Trocadero Gardens",
+                    "country": "France",
+                    "why_it_matches": "Opposite viewpoint overlooking the Eiffel Tower.",
+                    "plan_query": "Paris, France — Eiffel Tower and Trocadero viewpoints",
+                }
+            ],
+        }
+
+    async def fake_google_search(query: str):
+        assert "Eiffel Tower" in query
+        return (
+            [
+                {
+                    "name": "Eiffel Tower",
+                    "address": "Champ de Mars, 5 Av. Anatole France, 75007 Paris, France",
+                    "category": "Historical landmark",
+                    "rating": 4.7,
+                    "reviews": 410000,
+                    "latitude": 48.8584,
+                    "longitude": 2.2945,
+                    "thumbnail": "",
+                    "maps_url": "https://www.google.com/maps/search/?api=1&query=Eiffel+Tower",
+                    "plan_query": "Eiffel Tower, Paris, France",
+                }
+            ],
+            [
+                {
+                    "title": "Eiffel Tower Official Website",
+                    "link": "https://www.toureiffel.paris/en",
+                    "snippet": "Official site for tickets and visiting hours.",
+                    "source": "toureiffel.paris",
+                }
+            ],
+        )
+
+    monkeypatch.setattr("laya.services.photo_discovery._vision_identify_photo", fake_vision)
+    monkeypatch.setattr("laya.services.photo_discovery._search_google_for_photo", fake_google_search)
+
+    res = client.post(
+        "/api/discovery/photo-analyze",
+        json={"image_base64": png_b64, "filename": "unnamed.png"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["visual_search"]["identified_place"] == "Eiffel Tower"
+    assert body["visual_search"]["country"] == "France"
+    assert "google.com/search" in body["visual_search"]["google_search_url"]
+    assert body["google_places"][0]["name"] == "Eiffel Tower"
+    assert body["web_matches"][0]["title"] == "Eiffel Tower Official Website"
+    assert "Gemini Vision" in body["verified_identification"]["confidence_label"]
+
+
 def test_collaborative_trip_upsert_preserves_created_at_and_avoids_error_40(
     client: TestClient,
     mock_db: MockDatabase,

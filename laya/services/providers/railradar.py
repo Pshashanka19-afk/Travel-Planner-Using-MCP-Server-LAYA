@@ -74,6 +74,34 @@ _MAJOR_RAILHEAD_OVERRIDES: dict[str, str] = {
     "ladakh": "JAT",
     "imphal": "DMV",
     "shillong": "GHY",
+    "kanyakumari": "CAPE",
+    "rameswaram": "RMM",
+    "rameshwaram": "RMM",
+    "tirupati": "TPTY",
+    "vijayawada": "BZA",
+    "kozhikode": "CLT",
+    "calicut": "CLT",
+    "thrissur": "TCR",
+    "mangalore": "MAQ",
+    "mangaluru": "MAQ",
+    "patna": "PNBE",
+    "nagpur": "NGP",
+    "bhopal": "BPL",
+    "indore": "INDB",
+    "surat": "ST",
+    "vadodara": "BRC",
+    "kota": "KOTA",
+    "puri": "PURI",
+    "dehradun": "DDN",
+    "haridwar": "HW",
+    "hampi": "HPT",
+    "gokarna": "GOK",
+    "lonavala": "LNL",
+    "shirdi": "SNSI",
+    "ajmer": "AII",
+    "pushkar": "AII",
+    "jaisalmer": "JSM",
+    "bikaner": "BKN",
 }
 
 
@@ -150,13 +178,15 @@ async def search_railradar_fares(
             raw = (query or "").strip()
             if not raw:
                 return []
-            if re.fullmatch(r"[A-Za-z]{2,5}", raw):
-                return [raw.upper()]
+            # Check city/destination mappings BEFORE assuming raw is an IRCTC station code,
+            # so 2-5 letter cities like "Delhi", "Goa", "Kochi", "Agra", "Ooty" resolve properly.
             primary = raw.lower().split(",")[0].strip()
             if primary in _CITY_TERMINUS_ALTS:
                 return _CITY_TERMINUS_ALTS[primary]
             if primary in _MAJOR_RAILHEAD_OVERRIDES:
                 return [_MAJOR_RAILHEAD_OVERRIDES[primary]]
+            if raw.isupper() and re.fullmatch(r"[A-Z]{2,5}", raw):
+                return [raw]
             resp = await client.get(
                 f"{RAILRADAR_BASE_URL}/v1/stations/search",
                 params={"q": raw.split(",")[0].strip()},
@@ -176,6 +206,8 @@ async def search_railradar_fares(
                 c = str((r or {}).get("code") or (r or {}).get("station_code") or "").upper()
                 if c and c not in codes:
                     codes.append(c)
+            if not codes and re.fullmatch(r"[A-Za-z]{2,5}", raw):
+                codes.append(raw.upper())
             return codes
 
         from_codes = await resolve_station_list(origin)
@@ -205,14 +237,18 @@ async def search_railradar_fares(
             return [(entry, fmeta, tmeta, include_date) for entry in rows]
 
         raw_entries: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any], bool]] = []
-        pairs = [(fc, tc) for fc in from_codes[:3] for tc in to_codes[:2] if fc != tc][:6]
+        pairs = [(fc, tc) for fc in from_codes[:2] for tc in to_codes[:2] if fc != tc][:3]
         for fc, tc in pairs:
             raw_entries.extend(await fetch_pair(fc, tc, include_date=True))
+            if len(raw_entries) >= 8:
+                break
 
         # If no direct train runs on that exact weekday, check weekly schedules without date filter
-        if not raw_entries:
+        if not raw_entries and pairs:
             for fc, tc in pairs[:2]:
                 raw_entries.extend(await fetch_pair(fc, tc, include_date=False))
+                if raw_entries:
+                    break
 
         seen_nums: set[str] = set()
         offers: list[dict[str, Any]] = []

@@ -31,7 +31,7 @@ from laya.services.intelligence import (
     check_flight_status_service,
     get_travel_intelligence_service,
 )
-from laya.services.photo_discovery import analyze_inspiration_photo
+from laya.services.photo_discovery import analyze_photo_like_google
 from laya.services.providers.fares import FlightProviderError
 from laya.services.providers.railcore import RailCoreError
 
@@ -378,12 +378,12 @@ async def flight_status_endpoint(
     }
 
 
-@router.post("/discovery/photo-analyze", summary="Analyze an inspiration photograph to suggest similar destinations")
-def analyze_photo_endpoint(payload: PhotoAnalyzeRequest) -> dict[str, object]:
-    """Inspect uploaded image & suggest matching destinations, separating verified EXIF vs guesses."""
+@router.post("/discovery/photo-analyze", summary="Analyze a photo like Google Lens to identify places & search globally")
+async def analyze_photo_endpoint(payload: PhotoAnalyzeRequest) -> dict[str, object]:
+    """Identify an uploaded photo via Vision AI and search matching places globally."""
     return {
         "status": "ok",
-        **analyze_inspiration_photo(
+        **await analyze_photo_like_google(
             image_base64=payload.image_base64,
             filename=payload.filename,
             user_notes=payload.user_notes,

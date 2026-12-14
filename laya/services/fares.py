@@ -8,7 +8,11 @@ from typing import Any
 from laya.config import get_provider_config
 from laya.services.airports import resolve_airports_for_place
 from laya.services.providers.duffel import fetch_duffel_flight_fares
-from laya.services.providers.fares import build_flight_booking_link, fetch_amadeus_flight_fares
+from laya.services.providers.fares import (
+    FlightProviderError,
+    build_flight_booking_link,
+    fetch_amadeus_flight_fares,
+)
 from laya.services.providers.serpapi_flights import fetch_serpapi_flight_fares
 from laya.services.providers.railcore import RailCoreError, search_railcore_fares
 from laya.services.providers.railradar import RailRadarError, search_railradar_fares
@@ -105,8 +109,9 @@ async def search_fares(
     cfg = get_provider_config()
     modes = ["flights", "buses", "trains"] if mode == "all" else [mode]
 
-    origin_airports = await resolve_airports_for_place(origin)
-    destination_airports = await resolve_airports_for_place(destination)
+    resolve_flights = mode in ("flights", "all")
+    origin_airports = await resolve_airports_for_place(origin) if (resolve_flights and origin.strip()) else {"airports": []}
+    destination_airports = await resolve_airports_for_place(destination) if (resolve_flights and destination.strip()) else {"airports": []}
 
     selected_origin_iata = (
         origin_airport.strip().upper()
@@ -126,93 +131,87 @@ async def search_fares(
 
     for item in modes:
         if item == "flights":
-            if getattr(cfg, "has_serpapi", False):
-                offers = await fetch_serpapi_flight_fares(
-                    api_key=getattr(cfg, "serpapi_key", ""),
-                    origin=origin,
-                    destination=destination,
-                    travel_date=travel_date,
-                    origin_iata=selected_origin_iata,
-                    destination_iata=selected_dest_iata,
-                    currency=currency,
-                )
-                results.extend(offers)
-                if offers:
-                    availability[item] = offers[0]["status"]
-                    provider_status[item] = offers[0]["status"]
-                else:
-                    availability[item] = "unavailable"
-                    provider_status[item] = "no_results"
-                    route_label = (
-                        f"{selected_origin_iata} → {selected_dest_iata}"
-                        if selected_origin_iata and selected_dest_iata
-                        else f"{origin} → {destination}"
-                    )
-                    messages[item] = (
-                        f"No scheduled flights were returned by Google Flights (SerpApi) for {route_label} on {travel_date.isoformat()}. "
-                        "Try another nearby airport or a different travel date."
-                    )
-            elif getattr(cfg, "has_duffel", False):
-                offers = await fetch_duffel_flight_fares(
-                    api_key=getattr(cfg, "duffel_api_key", ""),
-                    origin=origin,
-                    destination=destination,
-                    travel_date=travel_date,
-                    origin_iata=selected_origin_iata,
-                    destination_iata=selected_dest_iata,
-                    currency=currency,
-                )
-                results.extend(offers)
-                if offers:
-                    availability[item] = offers[0]["status"]
-                    provider_status[item] = offers[0]["status"]
-                else:
-                    availability[item] = "unavailable"
-                    provider_status[item] = "no_results"
-                    route_label = (
-                        f"{selected_origin_iata} → {selected_dest_iata}"
-                        if selected_origin_iata and selected_dest_iata
-                        else f"{origin} → {destination}"
-                    )
-                    messages[item] = (
-                        f"No flight offers were returned by Duffel for {route_label} on {travel_date.isoformat()}. "
-                        "Try another nearby airport or a different travel date."
-                    )
-            elif cfg.has_flight_fares:
-                offers = await fetch_amadeus_flight_fares(
-                    client_id=cfg.amadeus_client_id,
-                    client_secret=cfg.amadeus_client_secret,
-                    base_url=cfg.amadeus_base_url,
-                    origin=origin,
-                    destination=destination,
-                    travel_date=travel_date,
-                    origin_iata=selected_origin_iata,
-                    destination_iata=selected_dest_iata,
-                    currency=currency,
-                )
-                results.extend(offers)
-                if offers:
-                    availability[item] = offers[0]["status"]
-                    provider_status[item] = offers[0]["status"]
-                else:
-                    availability[item] = "unavailable"
-                    provider_status[item] = "no_results"
-                    route_label = (
-                        f"{selected_origin_iata} → {selected_dest_iata}"
-                        if selected_origin_iata and selected_dest_iata
-                        else f"{origin} → {destination}"
-                    )
-                    messages[item] = (
-                        f"No scheduled flights were returned by Amadeus for {route_label} on {travel_date.isoformat()}. "
-                        "Try another nearby airport or a different travel date."
-                    )
-            else:
+            flight_offers: list[dict[str, Any]] = []
+            flight_error_msg: str | None = None
+            has_serpapi = getattr(cfg, "has_serpapi", False)
+            has_duffel = getattr(cfg, "has_duffel", False)
+            has_amadeus = bool(
+                getattr(cfg, "amadeus_client_id", "") and getattr(cfg, "amadeus_client_secret", "")
+            )
+
+            if not (has_serpapi or has_duffel or getattr(cfg, "has_flight_fares", False)):
                 availability[item] = "unavailable"
                 provider_status[item] = "unconfigured"
                 messages[item] = (
-                    "Live flight API is not configured (DUFFEL_API_KEY and AMADEUS credentials are empty in .env). "
-                    "Recommended provider: Duffel Flights API (free sandbox at duffel.com)."
+                    "Live flight API is not configured (SERPAPI_KEY and DUFFEL_API_KEY are empty in environment variables). "
+                    "Add SERPAPI_KEY or DUFFEL_API_KEY to enable live flights."
                 )
+            else:
+                flight_kwargs = {
+                    "origin": origin,
+                    "destination": destination,
+                    "travel_date": travel_date,
+                    "origin_iata": selected_origin_iata,
+                    "destination_iata": selected_dest_iata,
+                    "currency": currency,
+                }
+                if has_serpapi:
+                    try:
+                        flight_offers = await fetch_serpapi_flight_fares(
+                            api_key=getattr(cfg, "serpapi_key", ""),
+                            **flight_kwargs,
+                        )
+                    except (ValueError, FlightProviderError) as exc:
+                        flight_error_msg = str(exc)
+                        if mode == "flights" and not (has_duffel or has_amadeus):
+                            raise
+
+                if not flight_offers and has_duffel:
+                    try:
+                        flight_offers = await fetch_duffel_flight_fares(
+                            api_key=getattr(cfg, "duffel_api_key", ""),
+                            **flight_kwargs,
+                        )
+                        flight_error_msg = None
+                    except (ValueError, FlightProviderError) as exc:
+                        flight_error_msg = str(exc)
+                        if mode == "flights" and not has_amadeus:
+                            raise
+
+                if not flight_offers and has_amadeus:
+                    try:
+                        flight_offers = await fetch_amadeus_flight_fares(
+                            client_id=cfg.amadeus_client_id,
+                            client_secret=cfg.amadeus_client_secret,
+                            base_url=cfg.amadeus_base_url,
+                            **flight_kwargs,
+                        )
+                        flight_error_msg = None
+                    except (ValueError, FlightProviderError) as exc:
+                        flight_error_msg = str(exc)
+                        if mode == "flights":
+                            raise
+
+                results.extend(flight_offers)
+                if flight_offers:
+                    availability[item] = flight_offers[0]["status"]
+                    provider_status[item] = flight_offers[0]["status"]
+                elif flight_error_msg:
+                    availability[item] = "unavailable"
+                    provider_status[item] = "unavailable"
+                    messages[item] = flight_error_msg
+                else:
+                    availability[item] = "unavailable"
+                    provider_status[item] = "no_results"
+                    route_label = (
+                        f"{selected_origin_iata} → {selected_dest_iata}"
+                        if selected_origin_iata and selected_dest_iata
+                        else f"{origin} → {destination}"
+                    )
+                    messages[item] = (
+                        f"No scheduled flights were returned for {route_label} on {travel_date.isoformat()}. "
+                        "Try another nearby airport or a different travel date."
+                    )
         elif item == "trains":
             if getattr(cfg, "has_railradar", False):
                 try:
@@ -321,7 +320,7 @@ async def search_fares(
         comparison = {
             "status": "provider_unconfigured",
             "winner": None,
-            "explanation": "Live flight fare search requires configured provider credentials (AMADEUS_CLIENT_ID & AMADEUS_CLIENT_SECRET). Laya never generates fake ticket prices.",
+            "explanation": "Live flight fare search requires SERPAPI_KEY or DUFFEL_API_KEY in environment variables. Laya never generates fake ticket prices.",
         }
     elif mode == "car_rentals":
         comparison = {
